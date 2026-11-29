@@ -299,6 +299,7 @@ body{overscroll-behavior-y:none}
 .z-30{z-index:30}
 .z-40{z-index:40}
 .z-50{z-index:50}
+.h-1\.5{height:.375rem}.h-2{height:.5rem}.h-2\.5{height:.625rem}.w-2{width:.5rem}.w-2\.5{width:.625rem}.mt-1\.5{margin-top:.375rem}.mb-1\.5{margin-bottom:.375rem}.mt-2\.5{margin-top:.625rem}.mb-2\.5{margin-bottom:.625rem}.gap-1\.5{gap:.375rem}.gap-2\.5{gap:.625rem}.gap-x-5{column-gap:1.25rem}.gap-y-1{row-gap:.25rem}.pt-1\.5{padding-top:.375rem}.pb-1\.5{padding-bottom:.375rem}.py-1\.5{padding-top:.375rem;padding-bottom:.375rem}.inset-x-0{left:0;right:0}.h-1{height:.25rem}.h-full{height:100%}.max-w-md{max-width:28rem}.mb-5{margin-bottom:1.25rem}.pb-3{padding-bottom:.75rem}.p-3\.5{padding:.875rem}.px-8{padding-left:2rem;padding-right:2rem}.py-10{padding-top:2.5rem;padding-bottom:2.5rem}.object-contain{object-fit:contain}.object-cover{object-fit:cover}.text-amber-800{color:#92400E}
 <style id="theme-boutique">
 /* ============================= BOUTIQUE ==============================
    Clair, bleu, cartes blanches franchement arrondies et ombres très
@@ -1052,14 +1053,14 @@ function App() {
     const vide = vueData.articles.length === 0;
     return (React.createElement("div", { className: "min-h-screen bg-slate-100 text-slate-900 antialiased", style: { paddingBottom: "calc(7rem + env(safe-area-inset-bottom))" } },
         React.createElement("div", { className: "mx-auto max-w-2xl" },
-            React.createElement(Header, { tab: tab, onIA: () => setSheet({ type: "ia" }), onUndo: annulerEtape, nbUndo: passe.length, sync: sync }),
+            React.createElement(Header, { tab: tab, onIA: () => setSheet({ type: "ia" }), onUndo: annulerEtape, nbUndo: passe.length, sync: sync, org: org }),
             tab !== "reglages" && React.createElement(SelecteurBoutique, { boutiques: boutiques, valeur: boutique, onChange: setBoutique }),
             err && (React.createElement("div", { className: "mx-4 mb-3 rounded-xl bg-red-50 p-3 text-sm text-red-800" },
                 err,
                 React.createElement("button", { onClick: () => setErr(null), className: "mt-2 block rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white" }, "J'ai lu"))),
             tab === "accueil" && (React.createElement(Accueil, { data: vueData, vide: vide, onGo: setTab, onFill: (c) => setSheet({ type: "completer", champ: c }) })),
             tab === "stock" && (React.createElement(Stock, { data: vueData, vus: vus, marquerVu: marquerVu, onAdd: () => setSheet({ type: "arrivage" }), onSell: (a) => setSheet({ type: "vente", ...a }), onOpen: (id) => setSheet({ type: "article", id }), onEditProduct: (id) => setSheet({ type: "produit", id }) })),
-            tab === "analyse" && React.createElement(Analyse, { data: data, onBack: () => setTab("accueil") }),
+            tab === "analyse" && React.createElement(Analyse, { data: data, onBack: () => setTab("accueil"), org: org, boutiques: boutiques }),
             tab === "ventes" && React.createElement(Ventes, { data: data, onOpen: (id) => setSheet({ type: "article", id }), onReservation: (cle) => setSheet({ type: "reservation", cle }) }),
             tab === "reglages" && React.createElement(Reglages, { data: data, save: saveVue, org: org, session: session, role: role, rafraichir: () => recharger(org) })),
         React.createElement(Nav, { tab: tab, setTab: setTab, onAdd: () => setSheet({ type: "menu" }) }),
@@ -1579,7 +1580,7 @@ function Chiffre({ label, valeur, sous, fort, compare }) {
             sous && React.createElement("span", { className: "text-xs text-slate-400" }, sous),
             compare)));
 }
-function Analyse({ data, onBack }) {
+function Analyse({ data, onBack, org, boutiques }) {
     const [mois, setMois] = useState(null); // null = toute la période
     const [canal, setCanal] = useState("");
     const [produitId, setProduitId] = useState("");
@@ -1626,12 +1627,12 @@ function Analyse({ data, onBack }) {
     }) : total;
     const precedent = mois ? parMois.find((m) => m.mois === moisPrecedent(mois)) : null;
     const stock = mois ? valeurStockAu(articles, finDeMois(mois)) : null;
-    const vues = [["resume", "Résumé"], ["tableau", "Mois"], ["canaux", "Canaux"], ["produits", "Produits"]];
+    const vues = [["resume", "Résumé"], ["activite", "Activité"], ["tableau", "Mois"], ["canaux", "Canaux"], ["produits", "Produits"]];
     return (React.createElement("div", { className: "px-4 pb-4" },
         React.createElement("button", { onClick: onBack, className: "mb-3 flex items-center gap-1 text-sm font-medium text-blue-700" },
             React.createElement(ChevronRight, { className: "h-4 w-4", style: { transform: "rotate(180deg)" } }),
             "Retour"),
-        React.createElement("div", { className: "mb-3 flex items-center gap-2 rounded-2xl bg-white p-2 shadow-sm ring-1 ring-slate-200" },
+        vue !== "activite" && React.createElement("div", { className: "mb-3 flex items-center gap-2 rounded-2xl bg-white p-2 shadow-sm ring-1 ring-slate-200" },
             React.createElement("button", { onClick: () => setMois(mois ? moisPrecedent(mois) : listeMois[listeMois.length - 1]), className: "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg active:bg-slate-100" },
                 React.createElement(ChevronRight, { className: "h-4 w-4 text-slate-500", style: { transform: "rotate(180deg)" } })),
             React.createElement("button", { onClick: () => setMois(null), className: "min-w-0 flex-1 text-center" },
@@ -1639,7 +1640,7 @@ function Analyse({ data, onBack }) {
                 mois && React.createElement("span", { className: "block text-xs text-slate-400" }, "appuie pour tout voir")),
             React.createElement("button", { onClick: () => setMois(mois ? moisSuivant(mois) : listeMois[listeMois.length - 1]), className: "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg active:bg-slate-100" },
                 React.createElement(ChevronRight, { className: "h-4 w-4 text-slate-500" }))),
-        React.createElement("button", { onClick: () => setFiltres(!filtres), className: "mb-2 text-sm text-blue-700" },
+        vue !== "activite" && React.createElement("button", { onClick: () => setFiltres(!filtres), className: "mb-2 text-sm text-blue-700" },
             filtres ? "Masquer les filtres" : "Filtrer",
             (canal || produitId || fournisseur) && " · actif"),
         filtres && (React.createElement("div", { className: "mb-3 space-y-2 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" },
@@ -1658,6 +1659,7 @@ function Analyse({ data, onBack }) {
                     fournisseurs.map((f) => React.createElement("option", { key: f, value: f }, f))))),
             (canal || produitId || fournisseur) && (React.createElement("button", { onClick: () => { setCanal(""); setProduitId(""); setFournisseur(""); }, className: "text-sm text-slate-500" }, "Tout effacer")))),
         React.createElement("div", { className: "mb-3 flex gap-2 overflow-x-auto pb-1" }, vues.map(([k, l]) => (React.createElement("button", { key: k, onClick: () => setVue(k), className: `shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium ${vue === k ? "bg-slate-900 text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"}` }, l)))),
+        vue === "activite" ? (React.createElement(Activite, { data: data, org: org, boutiques: boutiques })) :
         parMois.length === 0 ? (React.createElement("p", { className: "py-12 text-center text-sm text-slate-400" }, "Aucune donn\u00E9e dat\u00E9e pour cette s\u00E9lection.")) : vue === "resume" ? (React.createElement(Resume, { courant: courant, precedent: precedent, stock: stock, parMois: parMois, mois: mois })) : vue === "tableau" ? (React.createElement(Tableau, { parMois: parMois, actif: mois, onChoisir: setMois })) : vue === "canaux" ? (React.createElement(ParCanal, { articles: articles, mois: mois })) : (React.createElement(ParProduit, { data: data, articles: articles, mois: mois }))));
 }
 function Resume({ courant, precedent, stock, parMois, mois }) {
@@ -1778,7 +1780,7 @@ function ParProduit({ data, articles, mois }) {
     })));
 }
 /* --------------------------------- écrans --------------------------------- */
-function Header({ tab, onIA, onUndo, nbUndo, sync }) {
+function Header({ tab, onIA, onUndo, nbUndo, sync, org }) {
     const t = { accueil: "Aujourd'hui", stock: "Stock", ventes: "Ventes",
         reglages: "Réglages", analyse: "Analyse" }[tab];
     const pastille = "flex h-11 w-11 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-slate-200 active:bg-slate-50";
@@ -1789,6 +1791,7 @@ function Header({ tab, onIA, onUndo, nbUndo, sync }) {
         sync && React.createElement("span", { className: "shrink-0 text-xs text-slate-400" }, "enregistrement\u2026"),
         React.createElement("button", { onClick: onUndo, disabled: !nbUndo, className: pastille, style: { opacity: nbUndo ? 1 : 0.35 }, title: "Annuler la derni\u00E8re action" },
             React.createElement(Undo2, { className: "h-4 w-4 text-slate-700" })),
+        org && React.createElement(Cloche, { org: org }),
         React.createElement("button", { onClick: onIA, className: pastille, title: "Outils" },
             React.createElement(Sparkles, { className: "h-4 w-4 text-blue-700" }))));
 }
@@ -1831,8 +1834,8 @@ function Accueil({ data, vide, onGo, onFill }) {
         React.createElement("button", { onClick: () => onGo("analyse"), className: "flex w-full items-center gap-3 rounded-2xl bg-white p-4 text-left shadow-sm ring-1 ring-slate-200 active:bg-slate-50" },
             React.createElement(Euro, { className: "h-5 w-5 shrink-0 text-blue-700" }),
             React.createElement("span", { className: "min-w-0 flex-1" },
-                React.createElement("span", { className: "block text-sm font-medium" }, "Analyse mensuelle"),
-                React.createElement("span", { className: "block text-xs text-slate-400" }, "Chiffre d'affaires, achats et marge, mois par mois")),
+                React.createElement("span", { className: "block text-sm font-medium" }, "Analyse et activit\u00E9"),
+                React.createElement("span", { className: "block text-xs text-slate-400" }, "Chiffre d'affaires et marge, par mois, par boutique et par vendeur")),
             React.createElement(ChevronRight, { className: "h-4 w-4 shrink-0 text-slate-300" })),
         secondaires.length > 0 && (React.createElement("div", { className: "flex gap-4 rounded-xl bg-white px-4 py-2.5 text-sm ring-1 ring-slate-200" }, secondaires.map(([l, v]) => (React.createElement("span", { key: l, className: "text-slate-600" },
             l,
@@ -3681,8 +3684,8 @@ function heroAccueil(args) {
    nouvelle, aucune migration.
    ========================================================================= */
 
-const PERIODES = [["jour", "Aujourd'hui"], ["sept", "7 jours"],
-    ["trente", "30 jours"], ["mois", "Ce mois"]];
+const PERIODES = [["jour", "Aujourd'hui"], ["hier", "Hier"], ["sept", "7 jours"],
+    ["trente", "30 jours"], ["mois", "Ce mois"], ["moisPrec", "Mois dernier"]];
 
 const isoLocal = (d) => {
     const m = d.getMonth() + 1, j = d.getDate();
@@ -3691,25 +3694,55 @@ const isoLocal = (d) => {
 const ajoutJours = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 
 /* Bornes de la période courante, et celles de la période juste avant,
-   de même longueur — c'est à elle qu'on se compare. */
+   de même longueur — c'est à elle qu'on se compare.
+
+   La clé est soit un des raccourcis ci-dessus, soit un intervalle choisi
+   à la main : { debut, fin } en ISO. Les deux passent par ici, pour que
+   la comparaison à la période précédente se calcule une seule fois. */
 function bornesPeriode(cle) {
-    const fin = new Date();
-    fin.setHours(12, 0, 0, 0);
-    let debut;
-    if (cle === "jour")
+    const aujourdhui = new Date();
+    aujourdhui.setHours(12, 0, 0, 0);
+    let debut, fin = new Date(aujourdhui);
+
+    if (cle && typeof cle === "object" && cle.debut && cle.fin) {
+        debut = new Date(cle.debut + "T12:00:00");
+        fin = new Date(cle.fin + "T12:00:00");
+        if (fin < debut) { const t = debut; debut = fin; fin = t; }
+    } else if (cle === "jour") {
         debut = new Date(fin);
-    else if (cle === "sept")
+    } else if (cle === "hier") {
+        fin = ajoutJours(aujourdhui, -1);
+        debut = new Date(fin);
+    } else if (cle === "sept") {
         debut = ajoutJours(fin, -6);
-    else if (cle === "trente")
+    } else if (cle === "trente") {
         debut = ajoutJours(fin, -29);
-    else {
+    } else if (cle === "moisPrec") {
+        debut = new Date(aujourdhui.getFullYear(), aujourdhui.getMonth() - 1, 1, 12);
+        fin = new Date(aujourdhui.getFullYear(), aujourdhui.getMonth(), 0, 12);
+    } else {
         debut = new Date(fin);
         debut.setDate(1);
     }
+
     const jours = Math.round((fin - debut) / 86400000) + 1;
     return { debut: isoLocal(debut), fin: isoLocal(fin), jours,
         debutPrec: isoLocal(ajoutJours(debut, -jours)),
         finPrec: isoLocal(ajoutJours(debut, -1)) };
+}
+
+/* Ce qu'on écrit sur la pastille quand la période est choisie à la main. */
+function libellePeriode(cle) {
+    if (!cle || typeof cle !== "object") {
+        const t = PERIODES.find(([c]) => c === cle);
+        return t ? t[1] : "Ce mois";
+    }
+    const court = (iso) => {
+        const [a, m, j] = iso.split("-");
+        return j + "/" + m + (a === String(new Date().getFullYear()) ? "" : "/" + a.slice(2));
+    };
+    return cle.debut === cle.fin ? court(cle.debut)
+                                 : court(cle.debut) + " → " + court(cle.fin);
 }
 
 function sommesEntre(data, debut, fin) {
@@ -3869,6 +3902,52 @@ function Salutation() {
             React.createElement("div", { className: "truncate text-lg font-semibold tracking-tight" }, nomEnseigne()))));
 }
 
+/* La barre de filtres : les raccourcis, puis une pastille qui ouvre le
+   choix d'un intervalle. Elle reste visible et porte les dates choisies,
+   pour qu'on sache toujours ce qu'on regarde. */
+function BarrePeriodes({ periode, setPeriode }) {
+    const [ouvert, setOuvert] = useState(false);
+    const perso = periode && typeof periode === "object";
+    const b = bornesPeriode(periode);
+    const [d, setD] = useState(b.debut);
+    const [f, setF] = useState(b.fin);
+
+    const pastille = (actif) => `shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium ${
+        actif ? "text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"}`;
+
+    return (React.createElement(React.Fragment, null,
+        React.createElement("div", { className: "flex gap-2 overflow-x-auto pb-1" },
+            PERIODES.map(([cle, lib]) => (React.createElement("button", { key: cle,
+                onClick: () => setPeriode(cle), className: pastille(periode === cle),
+                style: periode === cle ? { backgroundColor: accent() } : undefined }, lib))),
+            React.createElement("button", {
+                onClick: () => { setD(b.debut); setF(b.fin); setOuvert(true); },
+                className: pastille(perso) + " flex items-center gap-1.5",
+                style: perso ? { backgroundColor: accent() } : undefined },
+                React.createElement(Reglage, { className: "h-3.5 w-3.5" }),
+                perso ? libellePeriode(periode) : "Période")),
+
+        ouvert && React.createElement(Sheet, { titre: "Choisir une période",
+            close: () => setOuvert(false) },
+            React.createElement("div", { className: "space-y-3" },
+                React.createElement("label", { className: "block" },
+                    React.createElement("span", { className: "mb-1 block text-sm text-slate-500" }, "Du"),
+                    React.createElement("input", { type: "date", value: d, max: f,
+                        onChange: (e) => setD(e.target.value), className: inputCls })),
+                React.createElement("label", { className: "block" },
+                    React.createElement("span", { className: "mb-1 block text-sm text-slate-500" }, "Au"),
+                    React.createElement("input", { type: "date", value: f, min: d,
+                        max: isoLocal(new Date()),
+                        onChange: (e) => setF(e.target.value), className: inputCls })),
+                React.createElement("p", { className: "text-sm leading-relaxed text-slate-400" },
+                    "La comparaison se fera avec les ", bornesPeriode({ debut: d, fin: f }).jours,
+                    " jour(s) qui précèdent."),
+                React.createElement("button", {
+                    onClick: () => { setPeriode({ debut: d, fin: f }); setOuvert(false); },
+                    className: "w-full rounded-xl px-4 py-3 text-base font-medium text-white",
+                    style: { backgroundColor: accent() } }, "Voir cette période")))));
+}
+
 function heroBoutique({ k, data, periode, setPeriode, setFormule }) {
     const kp = kpisPeriode(data, periode);
     const serie = serieJours(data, kp.bornes);
@@ -3883,7 +3962,7 @@ function heroBoutique({ k, data, periode, setPeriode, setFormule }) {
             f: "Nombre d'articles vendus sur la période." },
     ];
     return (React.createElement("div", { className: "space-y-4" },
-        React.createElement("div", { className: "flex gap-2 overflow-x-auto pb-1" }, PERIODES.map(([cle, lib]) => (React.createElement("button", { key: cle, onClick: () => setPeriode(cle), className: `shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium ${periode === cle ? "text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"}`, style: periode === cle ? { backgroundColor: accent() } : undefined }, lib)))),
+        React.createElement(BarrePeriodes, { periode: periode, setPeriode: setPeriode }),
         React.createElement("div", { className: "grid grid-cols-2 gap-3" }, cartes.map((c) => {
             const Icone = c.icone;
             return (React.createElement("button", { key: c.l, onClick: () => setFormule({ l: c.l, f: c.f }), className: `rounded-2xl p-4 text-left shadow-sm ${c.fort ? "" : "bg-white ring-1 ring-slate-200 active:bg-slate-50"}`, style: c.fort ? { backgroundColor: "var(--encre)", color: "var(--surface)" } : undefined },
@@ -4861,6 +4940,311 @@ function HistoriqueCaisses({ passees, jour }) {
                     style: { color: (+c.ecart || 0) === 0 ? "var(--gain)" : "var(--alerte)" } },
                     (+c.ecart || 0) > 0 ? "+" : "", eur(+c.ecart || 0)),
                 React.createElement("span", { className: "block text-xs text-slate-400" }, "écart"))))))));
+}
+/* ============================ NOTIFICATIONS ==============================
+   Une cloche dans l'en-tête, avec le nombre de non-lues, et un panneau
+   qui les liste.
+
+   Rien n'est fabriqué ici : la base pose les notifications à partir de
+   faits — un écart constaté à la clôture d'une caisse, un stock tombé
+   au seuil, une vente annulée par quelqu'un d'autre. L'écran ne fait
+   que les lire et les marquer lues.
+
+   Les politiques de lecture décident déjà qui voit quoi : une vendeuse
+   ne reçoit pas l'écart de caisse d'une collègue. On ne refait pas ce
+   tri côté navigateur, on s'y fie.
+   ========================================================================= */
+
+const Bell = mkIcon('<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>'
+    + '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>');
+
+const ICONES_NOTIF = {
+    ecart_caisse: Euro,
+    stock_faible: Package,
+    annulation: Undo2,
+    rapport: Check,
+};
+
+/* Un temps court et lisible : « il y a 5 min », « hier », « 12 nov. ». */
+function ilYA(iso) {
+    const t = new Date(iso), maintenant = new Date();
+    const min = Math.round((maintenant - t) / 60000);
+    if (min < 1) return "à l'instant";
+    if (min < 60) return "il y a " + min + " min";
+    const h = Math.round(min / 60);
+    if (h < 24 && t.toDateString() === maintenant.toDateString())
+        return "il y a " + h + " h";
+    const hier = new Date(maintenant); hier.setDate(hier.getDate() - 1);
+    if (t.toDateString() === hier.toDateString())
+        return "hier, " + t.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    return t.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+}
+
+function Cloche({ org }) {
+    const [liste, setListe] = useState([]);
+    const [ouvert, setOuvert] = useState(false);
+
+    const charger = React.useCallback(async () => {
+        if (!org) return;
+        const { data } = await sb.from("notifications").select("*")
+            .eq("organisation_id", org).order("cree_le", { ascending: false }).limit(40);
+        setListe(data || []);
+    }, [org]);
+
+    useEffect(() => { charger(); }, [charger]);
+
+    //  La base peut en poser pendant qu'on regarde : l'écart d'une
+    //  collègue qui clôture, le rapport du soir.
+    useEffect(() => {
+        if (!org) return;
+        const canal = sb.channel("notifs-" + org)
+            .on("postgres_changes",
+                { event: "*", schema: "public", table: "notifications" },
+                () => charger())
+            .subscribe();
+        return () => { sb.removeChannel(canal); };
+    }, [org, charger]);
+
+    const nonLues = liste.filter((n) => !n.lu_le).length;
+
+    const toutLire = async () => {
+        await sb.rpc("marquer_lu", { p_org: org });
+        charger();
+    };
+    const lireUne = async (n) => {
+        if (n.lu_le) return;
+        await sb.rpc("marquer_lu", { p_org: org, p_notification: n.id });
+        setListe((l) => l.map((x) => (x.id === n.id ? { ...x, lu_le: new Date().toISOString() } : x)));
+    };
+
+    return (React.createElement(React.Fragment, null,
+        React.createElement("button", { onClick: () => setOuvert(true),
+            className: "relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-slate-200 active:bg-slate-50",
+            title: "Notifications" },
+            React.createElement(Bell, { className: "h-4 w-4 text-slate-700" }),
+            nonLues > 0 && React.createElement("span", {
+                className: "absolute flex items-center justify-center rounded-full text-white",
+                style: { top: 4, right: 4, minWidth: 17, height: 17, padding: "0 4px",
+                         fontSize: 10, fontWeight: 600, backgroundColor: "var(--alerte)" } },
+                nonLues > 9 ? "9+" : String(nonLues))),
+
+        ouvert && React.createElement(Sheet, { titre: "Notifications", close: () => setOuvert(false) },
+            liste.length === 0
+                ? React.createElement("p", { className: "py-10 text-center text-sm leading-relaxed text-slate-400" },
+                    "Rien à signaler pour l'instant. Les écarts de caisse, les stocks "
+                    + "qui s'épuisent et le rapport du soir apparaîtront ici.")
+                : React.createElement(React.Fragment, null,
+                    nonLues > 0 && React.createElement("button", { onClick: toutLire,
+                        className: "mb-2 text-sm font-medium", style: { color: accent() } },
+                        "Tout marquer comme lu"),
+                    React.createElement("div", { className: "divide-y divide-slate-100 rounded-xl ring-1 ring-slate-200" },
+                        liste.map((n) => {
+                            const Icone = ICONES_NOTIF[n.type] || Sparkles;
+                            const vif = !n.lu_le;
+                            return (React.createElement("button", { key: n.id, onClick: () => lireUne(n),
+                                className: "flex w-full items-start gap-3 p-3 text-left active:bg-slate-50" },
+                                React.createElement("span", { className: "mt-0.5 flex shrink-0 items-center justify-center rounded-lg",
+                                    style: { width: 28, height: 28, backgroundColor: "var(--surface-2)" } },
+                                    React.createElement(Icone, { className: "h-3.5 w-3.5",
+                                        style: { color: vif ? accentUI() : "var(--muet,#94A3B8)" } })),
+                                React.createElement("span", { className: "min-w-0 flex-1" },
+                                    React.createElement("span", { className: `block text-sm ${vif ? "font-semibold" : "font-medium text-slate-500"}` },
+                                        n.titre),
+                                    n.corps && React.createElement("span", { className: "mt-0.5 block text-sm leading-relaxed text-slate-500" },
+                                        n.corps),
+                                    React.createElement("span", { className: "mt-0.5 block text-xs text-slate-400" },
+                                        ilYA(n.cree_le))),
+                                vif && React.createElement("span", { className: "mt-2 h-2 w-2 shrink-0 rounded-full",
+                                    style: { backgroundColor: accent() } })));
+                        }))))));
+}
+/* ======================= ACTIVITÉ PAR BOUTIQUE ET PAR VENDEUR ===========
+   Qui a vendu quoi, et où, sur la période choisie.
+
+   Deux sources, et c'est voulu :
+    • la boutique est portée par l'article lui-même (boutique_id), donc
+      elle se lit dans les données déjà chargées ;
+    • le vendeur, lui, n'est pas sur l'article : il est sur l'opération
+      qui a enregistré la vente. On lit donc le registre des opérations
+      sur la période, et on retranche les annulations.
+
+   Conséquence honnête : une vente saisie par l'ancien chemin d'écriture,
+   avant le passage au modèle par opérations, n'a pas d'auteur. Plutôt
+   que de la répartir au hasard, on la montre telle quelle, en « non
+   attribué ». Un tableau qui ment par équilibrage ne sert personne.
+   ========================================================================= */
+
+function sommeArticlesVendus(data, debut, fin, filtre) {
+    let ca = 0, cout = 0, n = 0;
+    data.articles.forEach((a) => {
+        if (a.supprime || a.statut !== "vendu" || !a.dateVente) return;
+        if (a.dateVente < debut || a.dateVente > fin) return;
+        if (filtre && !filtre(a)) return;
+        ca += encaisseDe(a);
+        cout += coutDe(a);
+        n += 1;
+    });
+    return { ca, marge: ca - cout, vendus: n };
+}
+
+/* Les ventes du registre, par auteur, sur la période. Les annulations
+   retirent ce qu'elles annulent, à l'auteur de la vente d'origine. */
+function parVendeur(operations, data, bornes) {
+    const cout = {};
+    data.articles.forEach((a) => { cout[a.id] = coutDe(a); });
+
+    const ventes = {};        // id d'opération -> { auteur, montant, ids }
+    const par = new Map();
+    const pose = (qui) => {
+        if (!par.has(qui)) par.set(qui, { qui: qui, ca: 0, marge: 0, vendus: 0 });
+        return par.get(qui);
+    };
+
+    operations.forEach((o) => {
+        if (o.type !== "vente") return;
+        const r = o.resultat || {};
+        ventes[o.id] = { auteur: o.auteur, montant: +r.montant || 0,
+                         ids: Array.isArray(r.articles) ? r.articles : [] };
+    });
+
+    Object.keys(ventes).forEach((id) => {
+        const v = ventes[id];
+        const e = pose(v.auteur || null);
+        const c = v.ids.reduce((s, x) => s + (cout[x] || 0), 0);
+        e.ca += v.montant;
+        e.marge += v.montant - c;
+        e.vendus += v.ids.length;
+    });
+
+    operations.forEach((o) => {
+        if (o.type !== "annulation") return;
+        const v = ventes[(o.charge || {}).vente];
+        if (!v) return;                 // la vente annulée est hors période
+        const e = pose(v.auteur || null);
+        const c = v.ids.reduce((s, x) => s + (cout[x] || 0), 0);
+        e.ca -= v.montant;
+        e.marge -= v.montant - c;
+        e.vendus -= v.ids.length;
+    });
+
+    return [...par.values()].filter((e) => e.vendus !== 0 || e.ca !== 0)
+                            .sort((a, b) => b.ca - a.ca);
+}
+
+function BarreValeur({ part }) {
+    return (React.createElement("div", { className: "mt-1.5 h-1.5 overflow-hidden rounded-full",
+        style: { backgroundColor: "var(--surface-2)" } },
+        React.createElement("div", { className: "h-full rounded-full",
+            style: { width: Math.max(2, Math.round(part * 100)) + "%",
+                     backgroundColor: accentUI() } })));
+}
+
+function LigneActivite({ nom, sous, valeur, part, detail }) {
+    return (React.createElement("div", { className: "p-3" },
+        React.createElement("div", { className: "flex items-baseline justify-between gap-3" },
+            React.createElement("span", { className: "min-w-0" },
+                React.createElement("span", { className: "block truncate text-sm font-medium" }, nom),
+                sous && React.createElement("span", { className: "block truncate text-xs text-slate-400" }, sous)),
+            React.createElement("span", { className: "shrink-0 text-right" },
+                React.createElement("span", { className: "block text-sm font-semibold tabular-nums" }, valeur),
+                detail && React.createElement("span", { className: "block text-xs tabular-nums text-slate-400" }, detail))),
+        React.createElement(BarreValeur, { part: part })));
+}
+
+function Activite({ data, org, boutiques }) {
+    const [periode, setPeriode] = useState("mois");
+    const [ops, setOps] = useState(null);
+    const [noms, setNoms] = useState({});
+    const bornes = bornesPeriode(periode);
+
+    useEffect(() => {
+        if (!org) return;
+        let vivant = true;
+        (async () => {
+            const { data: o } = await sb.from("operations")
+                .select("id, type, charge, resultat, auteur, cree_le")
+                .eq("organisation_id", org)
+                .gte("cree_le", bornes.debut + "T00:00:00")
+                .lte("cree_le", bornes.fin + "T23:59:59")
+                .limit(2000);
+            if (vivant) setOps(o || []);
+        })();
+        return () => { vivant = false; };
+    }, [org, bornes.debut, bornes.fin]);
+
+    useEffect(() => {
+        if (!org) return;
+        (async () => {
+            const { data: m } = await sb.from("membres")
+                .select("profil_id, profils(email)").eq("organisation_id", org);
+            const n = {};
+            (m || []).forEach((x) => { n[x.profil_id] = (x.profils && x.profils.email) || ""; });
+            setNoms(n);
+        })();
+    }, [org]);
+
+    const total = sommeArticlesVendus(data, bornes.debut, bornes.fin);
+    const aucune = total.vendus === 0;
+
+    //  par boutique
+    const lignesBoutique = (boutiques || []).map((b) => {
+        const s = sommeArticlesVendus(data, bornes.debut, bornes.fin,
+                                      (a) => a.boutiqueId === b.id);
+        return { id: b.id, nom: b.nom, ...s };
+    }).concat((() => {
+        const s = sommeArticlesVendus(data, bornes.debut, bornes.fin, (a) => !a.boutiqueId);
+        return s.vendus > 0 ? [{ id: null, nom: "Sans boutique", ...s }] : [];
+    })()).filter((l) => l.vendus > 0).sort((a, b) => b.ca - a.ca);
+
+    //  par vendeur
+    const lignesVendeur = ops === null ? null : parVendeur(ops, data, bornes);
+    const attribue = (lignesVendeur || []).reduce((s, l) => s + l.ca, 0);
+    const reste = total.ca - attribue;
+
+    const nom = (id) => (noms[id] || "").split("@")[0] || "Non attribué";
+    const partDe = (x) => (total.ca > 0 ? Math.max(0, x) / total.ca : 0);
+
+    return (React.createElement("div", { className: "space-y-4" },
+        React.createElement(BarrePeriodes, { periode: periode, setPeriode: setPeriode }),
+
+        React.createElement("div", { className: "rounded-2xl p-4 shadow-sm",
+            style: { backgroundColor: "var(--encre)", color: "var(--surface)" } },
+            React.createElement("div", { className: "text-xs opacity-70" },
+                "Chiffre d'affaires · ", libellePeriode(periode).toLowerCase()),
+            React.createElement("div", { className: "mt-0.5 text-2xl font-semibold tabular-nums" }, eur(total.ca)),
+            React.createElement("div", { className: "mt-0.5 text-sm opacity-70" },
+                total.vendus, " article", total.vendus > 1 ? "s" : "", " vendu",
+                total.vendus > 1 ? "s" : "", " · marge ", eur(total.marge))),
+
+        aucune
+            ? React.createElement("p", { className: "py-10 text-center text-sm leading-relaxed text-slate-400" },
+                "Aucune vente sur cette période.")
+            : React.createElement(React.Fragment, null,
+                (boutiques && boutiques.length > 1) && React.createElement("div", null,
+                    React.createElement("div", { className: "mb-1.5 text-xs font-medium tracking-wide text-slate-400" }, "PAR BOUTIQUE"),
+                    React.createElement("div", { className: "divide-y divide-slate-100 rounded-xl bg-white ring-1 ring-slate-200" },
+                        lignesBoutique.map((l) => (React.createElement(LigneActivite, { key: l.id || "sans",
+                            nom: l.nom, valeur: eur(l.ca), part: partDe(l.ca),
+                            sous: l.vendus + " vendu" + (l.vendus > 1 ? "s" : ""),
+                            detail: "marge " + eur(l.marge) }))))),
+
+                React.createElement("div", null,
+                    React.createElement("div", { className: "mb-1.5 text-xs font-medium tracking-wide text-slate-400" }, "PAR VENDEUR"),
+                    lignesVendeur === null
+                        ? React.createElement("p", { className: "py-6 text-center text-sm text-slate-400" }, "Chargement…")
+                        : React.createElement("div", { className: "divide-y divide-slate-100 rounded-xl bg-white ring-1 ring-slate-200" },
+                            lignesVendeur.map((l) => (React.createElement(LigneActivite, { key: l.qui || "sans",
+                                nom: nom(l.qui), valeur: eur(l.ca), part: partDe(l.ca),
+                                sous: l.vendus + " vendu" + (l.vendus > 1 ? "s" : ""),
+                                detail: "marge " + eur(l.marge) }))),
+                            Math.round(reste) > 0 && React.createElement(LigneActivite, {
+                                nom: "Non attribué", part: partDe(reste), valeur: eur(reste),
+                                sous: "saisi avant le registre des opérations" })),
+                    lignesVendeur !== null && Math.round(reste) > 0 &&
+                        React.createElement("p", { className: "mt-1.5 text-xs leading-relaxed text-slate-400" },
+                            "Les ventes enregistrées avant le passage au registre des "
+                            + "opérations n'ont pas d'auteur. Elles ne sont réparties sur "
+                            + "personne.")))));
 }
 /* ------------------------- marque et catalogue ----------------------------
    Un seul écran sert deux usages : l'assistant de premier démarrage
