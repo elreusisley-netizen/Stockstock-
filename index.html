@@ -404,6 +404,7 @@ const artDepuisBase = (r) => ({
     dateAchat: r.date_achat, dateVente: r.date_vente, dateRemise: r.date_remise,
     fournisseur: r.fournisseur || "", notes: r.notes || "", motif: r.motif, supprime: false,
     reservationId: r.reservation_id || null, dateReservation: r.date_reservation || null,
+    boutiqueId: r.boutique_id || null,
     creeLe: r.cree_le || null,
 });
 // application -> base
@@ -417,6 +418,7 @@ const artVersBase = (a, org) => ({
     fournisseur: a.fournisseur || null, notes: a.notes || null,
     motif: a.statut === "sorti" ? (a.motif || "erreur") : null,
     reservation_id: a.reservationId || null, date_reservation: a.dateReservation || null,
+    boutique_id: a.boutiqueId || null,
 });
 const EMPTY = { produits: [], articles: [], seq: 1 };
 /* ====================== PARAMÈTRES DE L'ENSEIGNE ======================
@@ -709,12 +711,13 @@ function sequenceur() {
     };
 }
 async function charger(org) {
-    const [p, a] = await Promise.all([
+    const [p, a, b] = await Promise.all([
         // La vendeuse lit des vues sans coût : la table lui est fermée.
         sb.from(estVendeur() ? "produits_vendeur" : "produits")
           .select("*").eq("organisation_id", org).is("supprime_le", null),
         sb.from(estVendeur() ? "articles_vendeur" : "articles")
           .select("*").eq("organisation_id", org).is("supprime_le", null),
+        sb.from("boutiques").select("*").eq("organisation_id", org).order("nom"),
     ]);
     if (p.error)
         throw p.error;
@@ -726,6 +729,7 @@ async function charger(org) {
             photo: r.photo || null, prixVente: r.prix_vente == null ? null : +r.prix_vente,
             creeLe: r.cree_le || null })),
         articles: (a.data || []).map(artDepuisBase),
+        boutiques: (b && !b.error && b.data) ? b.data : [],
     };
 }
 /* Compare l'état d'avant et d'après, et n'envoie que les différences.
@@ -831,6 +835,7 @@ function App() {
     const [passe, setPasse] = useState([]);
     const [sync, setSync] = useState(false);
     const [tab, setTab] = useState("accueil");
+    const [boutique, setBoutique] = useState(null);   // null = toutes
     const [sheet, setSheet] = useState(null);
     const [toast, setToast] = useState(null);
     const ref = useRef(null);
@@ -1038,31 +1043,38 @@ function App() {
     if (role === "vendeur")
         return React.createElement(AppVendeur, { data: data, org: org, moi: session.user.id,
             recharger: recharger, deconnexion: () => sb.auth.signOut() });
-    const vide = data.articles.length === 0;
+    // Le sélecteur ne filtre que l'affichage. L'enregistrement remet
+    // toujours les articles des autres boutiques, sinon les masquer
+    // reviendrait à les effacer.
+    const boutiques = (data.boutiques || []).filter((b) => b.actif);
+    const vueData = filtrerBoutique(data, boutique);
+    const saveVue = (next) => save(fusionnerBoutique(data, next, boutique));
+    const vide = vueData.articles.length === 0;
     return (React.createElement("div", { className: "min-h-screen bg-slate-100 text-slate-900 antialiased", style: { paddingBottom: "calc(7rem + env(safe-area-inset-bottom))" } },
         React.createElement("div", { className: "mx-auto max-w-2xl" },
             React.createElement(Header, { tab: tab, onIA: () => setSheet({ type: "ia" }), onUndo: annulerEtape, nbUndo: passe.length, sync: sync }),
+            tab !== "reglages" && React.createElement(SelecteurBoutique, { boutiques: boutiques, valeur: boutique, onChange: setBoutique }),
             err && (React.createElement("div", { className: "mx-4 mb-3 rounded-xl bg-red-50 p-3 text-sm text-red-800" },
                 err,
                 React.createElement("button", { onClick: () => setErr(null), className: "mt-2 block rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white" }, "J'ai lu"))),
-            tab === "accueil" && (React.createElement(Accueil, { data: data, vide: vide, onGo: setTab, onFill: (c) => setSheet({ type: "completer", champ: c }) })),
-            tab === "stock" && (React.createElement(Stock, { data: data, vus: vus, marquerVu: marquerVu, onAdd: () => setSheet({ type: "arrivage" }), onSell: (a) => setSheet({ type: "vente", ...a }), onOpen: (id) => setSheet({ type: "article", id }), onEditProduct: (id) => setSheet({ type: "produit", id }) })),
+            tab === "accueil" && (React.createElement(Accueil, { data: vueData, vide: vide, onGo: setTab, onFill: (c) => setSheet({ type: "completer", champ: c }) })),
+            tab === "stock" && (React.createElement(Stock, { data: vueData, vus: vus, marquerVu: marquerVu, onAdd: () => setSheet({ type: "arrivage" }), onSell: (a) => setSheet({ type: "vente", ...a }), onOpen: (id) => setSheet({ type: "article", id }), onEditProduct: (id) => setSheet({ type: "produit", id }) })),
             tab === "analyse" && React.createElement(Analyse, { data: data, onBack: () => setTab("accueil") }),
             tab === "ventes" && React.createElement(Ventes, { data: data, onOpen: (id) => setSheet({ type: "article", id }), onReservation: (cle) => setSheet({ type: "reservation", cle }) }),
-            tab === "reglages" && React.createElement(Reglages, { data: data, save: save, org: org, session: session, role: role, rafraichir: () => recharger(org) })),
+            tab === "reglages" && React.createElement(Reglages, { data: data, save: saveVue, org: org, session: session, role: role, rafraichir: () => recharger(org) })),
         React.createElement(Nav, { tab: tab, setTab: setTab, onAdd: () => setSheet({ type: "menu" }) }),
         (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "menu" && React.createElement(MenuAjout, { onPick: (t) => setSheet({ type: t }), close: () => setSheet(null) }),
         ((sheet === null || sheet === void 0 ? void 0 : sheet.type) === "arrivage" || (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "achat") &&
-            React.createElement(Arrivage, { data: data, save: save, flash: flash, close: () => setSheet(null) }),
-        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "vente-form" && React.createElement(FormVente, { data: data, save: save, flash: flash, close: () => setSheet(null) }),
-        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "reservation-form" && React.createElement(FormReservation, { data: data, save: save, flash: flash, close: () => setSheet(null) }),
+            React.createElement(Arrivage, { data: data, save: saveVue, flash: flash, close: () => setSheet(null) }),
+        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "vente-form" && React.createElement(FormVente, { data: data, save: saveVue, flash: flash, close: () => setSheet(null) }),
+        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "reservation-form" && React.createElement(FormReservation, { data: data, save: saveVue, flash: flash, close: () => setSheet(null) }),
         (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "reservation" &&
-            React.createElement(GererReservation, { data: data, save: save, flash: flash, cle: sheet.cle, close: () => setSheet(null) }),
-        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "vente" && React.createElement(Vente, { data: data, save: save, flash: flash, cible: sheet, close: () => setSheet(null) }),
-        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "completer" && React.createElement(Completer, { data: data, save: save, flash: flash, champ: sheet.champ, close: () => setSheet(null) }),
-        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "ia" && React.createElement(Outils, { data: data, save: save, flash: flash, close: () => setSheet(null) }),
-        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "produit" && React.createElement(Produit, { data: data, save: save, flash: flash, id: sheet.id, org: org, close: () => setSheet(null) }),
-        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "article" && React.createElement(Article, { data: data, save: save, flash: flash, id: sheet.id, close: () => setSheet(null), onReservation: (cle) => setSheet({ type: "reservation", cle }) }),
+            React.createElement(GererReservation, { data: data, save: saveVue, flash: flash, cle: sheet.cle, close: () => setSheet(null) }),
+        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "vente" && React.createElement(Vente, { data: data, save: saveVue, flash: flash, cible: sheet, close: () => setSheet(null) }),
+        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "completer" && React.createElement(Completer, { data: data, save: saveVue, flash: flash, champ: sheet.champ, close: () => setSheet(null) }),
+        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "ia" && React.createElement(Outils, { data: data, save: saveVue, flash: flash, close: () => setSheet(null) }),
+        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "produit" && React.createElement(Produit, { data: data, save: saveVue, flash: flash, id: sheet.id, org: org, close: () => setSheet(null) }),
+        (sheet === null || sheet === void 0 ? void 0 : sheet.type) === "article" && React.createElement(Article, { data: data, save: saveVue, flash: flash, id: sheet.id, close: () => setSheet(null), onReservation: (cle) => setSheet({ type: "reservation", cle }) }),
         toast && React.createElement(Toast, { toast: toast, onUndo: undo, onClose: () => setToast(null) })));
 }
 function Refus({ email }) {
@@ -2954,15 +2966,15 @@ function Outils({ data, save, flash, close }) {
         close();
     };
     if (mode === "cout" || mode === "prix")
-        return React.createElement(Completer, { data: data, save: save, flash: flash, champ: mode, close: close });
+        return React.createElement(Completer, { data: data, save: saveVue, flash: flash, champ: mode, close: close });
     if (mode === "commission")
-        return React.createElement(Commission, { data: data, save: save, flash: flash, close: close });
+        return React.createElement(Commission, { data: data, save: saveVue, flash: flash, close: close });
     if (mode === "fusion")
-        return React.createElement(Fusion, { data: data, save: save, flash: flash, close: close });
+        return React.createElement(Fusion, { data: data, save: saveVue, flash: flash, close: close });
     if (mode === "vider")
-        return React.createElement(Vider, { data: data, save: save, flash: flash, close: close });
+        return React.createElement(Vider, { data: data, save: saveVue, flash: flash, close: close });
     if (mode === "ia")
-        return React.createElement(Assistant, { data: data, save: save, flash: flash, close: close });
+        return React.createElement(Assistant, { data: data, save: saveVue, flash: flash, close: close });
     const items = [
         { k: "cout", t: "Compléter les coûts d'achat", s: "Un montant par produit, appliqué à tous ses exemplaires", n: nb.cout },
         { k: "prix", t: "Compléter les prix de vente", s: "Pour les ventes enregistrées sans montant", n: nb.prix },
@@ -3463,7 +3475,7 @@ function Produit({ data, save, flash, id, close, org }) {
         React.createElement("div", { className: "sticky bottom-0 -mx-5 mt-4 border-t border-slate-100 bg-white px-5 pb-1 pt-3" },
             React.createElement(Primaire, { onClick: renommer, className: "w-full" }, "Enregistrer"))));
 }
-function GererAcces({ membre, org, close, termine }) {
+function GererAcces({ membre, org, close, termine, boutiques }) {
     var _a;
     const [vue, setVue] = useState("menu"); // menu | role | retrait
     const [msg, setMsg] = useState("");
@@ -3503,6 +3515,9 @@ function GererAcces({ membre, org, close, termine }) {
         }
         termine();
     };
+    if (vue === "boutique")
+        return React.createElement(ChoixBoutique, { membre: membre, org: org,
+            boutiques: boutiques || [], close: () => setVue("menu"), termine: termine });
     if (vue === "retrait")
         return (React.createElement(Sheet, { titre: "Retirer l'acc\u00E8s ?", close: close },
             React.createElement("p", { className: "mb-2 text-sm leading-relaxed text-slate-600" },
@@ -3540,6 +3555,7 @@ function GererAcces({ membre, org, close, termine }) {
             React.createElement("div", { className: "text-xs text-slate-400" }, membre.role)),
         React.createElement("div", { className: "space-y-2 pb-2" },
             React.createElement(Action, { onClick: () => setVue("role"), icone: React.createElement(Settings2, { className: "h-4 w-4" }) }, "Modifier le r\u00F4le"),
+            boutiques && boutiques.length > 0 && React.createElement(Action, { onClick: () => setVue("boutique"), icone: React.createElement(Package, { className: "h-4 w-4" }) }, "Boutique de rattachement"),
             React.createElement(Action, { onClick: basculerActif, icone: React.createElement(Cadenas, { className: "h-4 w-4" }) },
                 membre.actif === false ? "R\u00E9activer le compte" : "D\u00E9sactiver le compte"),
             React.createElement(Action, { onClick: () => setVue("retrait"), icone: React.createElement(Trash2, { className: "h-4 w-4" }), danger: true }, "Retirer l'acc\u00E8s"),
@@ -4323,7 +4339,7 @@ function depuisQuand(iso) {
     return "le " + d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
 }
 
-function Equipe({ org, session, role }) {
+function Equipe({ org, session, role, boutiques }) {
     const [membres, setMembres] = useState([]);
     const [proprietaire, setProprietaire] = useState(null);
     const [gere, setGere] = useState(null);
@@ -4405,8 +4421,156 @@ function Equipe({ org, session, role }) {
                     occupe ? "Envoi…" : "Inviter")))
                 : (React.createElement("p", { className: "text-xs text-slate-400" }, "Seul un administrateur peut inviter ou retirer un collaborateur.")),
             msg && React.createElement("p", { className: "mt-2 text-xs text-slate-500" }, msg)),
-        gere && React.createElement(GererAcces, { membre: gere, org: org, close: () => setGere(null),
+        gere && React.createElement(GererAcces, { membre: gere, org: org, boutiques: boutiques,
+            close: () => setGere(null),
             termine: () => { setGere(null); charger(); } })));
+}
+/* ============================== BOUTIQUES ================================
+   Une entreprise qui n'a qu'une boutique ne doit rien voir changer : tant
+   qu'aucune n'est créée, aucun sélecteur n'apparaît et le stock n'a pas
+   de boutique. La complexité ne surgit qu'au moment où elle sert.
+   ========================================================================= */
+
+/* Ne garde que le stock d'une boutique. Utilisé pour l'affichage
+   seulement : l'enregistrement, lui, remet toujours l'ensemble. */
+function filtrerBoutique(data, boutique) {
+    if (!boutique)
+        return data;
+    return { ...data, articles: data.articles.filter((a) => a.boutiqueId === boutique) };
+}
+
+/* Remet les articles des autres boutiques avant d'enregistrer. Sans
+   cela, filtrer l'affichage reviendrait à effacer ce qu'on a masqué.
+   Dédoublonné par identifiant : la fonction reste juste même si on lui
+   passe l'ensemble des articles au lieu des seuls visibles. */
+function fusionnerBoutique(complet, next, boutique) {
+    if (!boutique)
+        return next;
+    const vus = new Set(next.articles.map((a) => a.id));
+    const caches = complet.articles.filter((a) => a.boutiqueId !== boutique && !vus.has(a.id));
+    const visibles = next.articles.map((a) => (a.boutiqueId ? a : { ...a, boutiqueId: boutique }));
+    return { ...next, articles: [...caches, ...visibles] };
+}
+
+function SelecteurBoutique({ boutiques, valeur, onChange }) {
+    if (!boutiques || boutiques.length < 2)
+        return null;   // une seule boutique : rien à choisir
+    const choix = [[null, "Toutes"]].concat(boutiques.map((b) => [b.id, b.nom]));
+    return (React.createElement("div", { className: "flex gap-2 overflow-x-auto px-4 pb-3" }, choix.map(([id, nom]) => (React.createElement("button", { key: id || "toutes", onClick: () => onChange(id),
+        className: `shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium ${valeur === id ? "text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"}`,
+        style: valeur === id ? { backgroundColor: accent() } : undefined }, nom)))));
+}
+
+function Boutiques({ org, boutiques, recharger, close }) {
+    const [nom, setNom] = useState("");
+    const [msg, setMsg] = useState("");
+    const [occupe, setOccupe] = useState(false);
+    const [renomme, setRenomme] = useState(null);
+
+    const creer = async () => {
+        const n = nom.trim();
+        if (!n)
+            return;
+        setOccupe(true);
+        setMsg("");
+        const premiere = boutiques.length === 0;
+        const { data: b, error } = await sb.from("boutiques")
+            .insert({ organisation_id: org, nom: n }).select().single();
+        if (error) {
+            setMsg(error.message);
+            setOccupe(false);
+            return;
+        }
+        // Première boutique : le stock déjà saisi n'appartient à aucune.
+        // Sans ce rangement, il deviendrait invisible aux vendeurs rattachés.
+        if (premiere) {
+            const { data: n2 } = await sb.rpc("ranger_stock_sans_boutique",
+                { p_org: org, p_boutique: b.id });
+            if (n2)
+                setMsg(`« ${n} » créée. ${n2} article${n2 > 1 ? "s" : ""} déjà en stock y ${n2 > 1 ? "ont" : "a"} été rangé${n2 > 1 ? "s" : ""}.`);
+            else
+                setMsg(`« ${n} » créée.`);
+        }
+        else {
+            setMsg(`« ${n} » créée.`);
+        }
+        setNom("");
+        setOccupe(false);
+        recharger();
+    };
+
+    const enregistrerNom = async (b, valeur) => {
+        const v = valeur.trim();
+        setRenomme(null);
+        if (!v || v === b.nom)
+            return;
+        const { error } = await sb.from("boutiques").update({ nom: v }).eq("id", b.id);
+        if (error)
+            setMsg(error.message);
+        recharger();
+    };
+
+    const basculer = async (b) => {
+        const { error } = await sb.from("boutiques").update({ actif: !b.actif }).eq("id", b.id);
+        if (error)
+            setMsg(error.message);
+        recharger();
+    };
+
+    return (React.createElement(Sheet, { titre: "Mes boutiques", close: close },
+        React.createElement("p", { className: "mb-4 text-sm leading-relaxed text-slate-500" },
+            "Chaque boutique a son stock, ses ventes et ses vendeurs. Tu les vois toutes ; un vendeur ne voit que celle à laquelle il est rattaché."),
+
+        !boutiques.length && React.createElement("p", { className: "mb-4 rounded-xl bg-white p-4 text-sm text-slate-500 ring-1 ring-slate-200" },
+            "Tu n'as pas encore de boutique. Tant qu'il n'y en a qu'une, rien ne change dans l'application : crée-en une seconde seulement si tu en as vraiment deux."),
+
+        React.createElement("div", { className: "mb-4 divide-y divide-slate-100 rounded-2xl bg-white ring-1 ring-slate-200" }, boutiques.map((b) => (React.createElement("div", { key: b.id, className: "flex items-center gap-2 p-4" },
+            renomme === b.id
+                ? React.createElement("input", { autoFocus: true, defaultValue: b.nom, className: inputCls,
+                    onBlur: (e) => enregistrerNom(b, e.target.value),
+                    onKeyDown: (e) => { if (e.key === "Enter") e.target.blur(); } })
+                : React.createElement("button", { onClick: () => setRenomme(b.id), className: "min-w-0 flex-1 text-left" },
+                    React.createElement("span", { className: "block truncate font-medium" }, b.nom),
+                    React.createElement("span", { className: "text-xs text-slate-400" },
+                        b.actif ? "active · appuie pour renommer" : "fermée")),
+            renomme !== b.id && React.createElement("button", { onClick: () => basculer(b),
+                className: "shrink-0 rounded-lg px-3 py-2 text-xs font-medium text-slate-500 ring-1 ring-slate-200 active:bg-slate-50" },
+                b.actif ? "Fermer" : "Rouvrir"))))),
+
+        React.createElement(Champ, { label: "Nouvelle boutique" },
+            React.createElement("input", { value: nom, onChange: (e) => setNom(e.target.value),
+                placeholder: "Kinshasa, Brazzaville…", className: inputCls })),
+        msg && React.createElement("p", { className: "mb-3 rounded-xl bg-white p-3 text-sm text-slate-600 ring-1 ring-slate-200" }, msg),
+        React.createElement(Primaire, { onClick: creer, disabled: !nom.trim() || occupe, className: "w-full" },
+            occupe ? "Création…" : "Créer la boutique")));
+}
+
+/* Rattachement d'un collaborateur, depuis la feuille « Gérer l'accès ». */
+function ChoixBoutique({ membre, org, boutiques, close, termine }) {
+    const [msg, setMsg] = useState("");
+    const choisir = async (id) => {
+        const { error } = await sb.rpc("affecter_boutique",
+            { p_org: org, p_profil: membre.profil_id, p_boutique: id });
+        if (error) {
+            setMsg(error.message);
+            return;
+        }
+        termine();
+    };
+    return (React.createElement(Sheet, { titre: "Boutique de rattachement", close: close },
+        React.createElement("p", { className: "mb-4 text-sm leading-relaxed text-slate-500" },
+            "Un vendeur rattaché ne voit et ne vend que le stock de sa boutique. Sans rattachement, il voit tout."),
+        React.createElement("div", { className: "space-y-2" },
+            React.createElement("button", { onClick: () => choisir(null),
+                className: "w-full rounded-xl bg-white p-4 text-left ring-1 ring-slate-200 active:bg-slate-50" },
+                React.createElement("span", { className: "block text-sm font-medium" },
+                    "Toutes les boutiques ", !membre.boutique_id && "· actuel")),
+            boutiques.map((b) => (React.createElement("button", { key: b.id, onClick: () => choisir(b.id),
+                className: "w-full rounded-xl bg-white p-4 text-left ring-1 ring-slate-200 active:bg-slate-50" },
+                React.createElement("span", { className: "block text-sm font-medium" },
+                    b.nom, " ", membre.boutique_id === b.id && "· actuel"))))),
+        msg && React.createElement("p", { className: "mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" }, msg),
+        React.createElement(Secondaire, { onClick: close, className: "mt-4 w-full" }, "Annuler")));
 }
 /* ------------------------- marque et catalogue ----------------------------
    Un seul écran sert deux usages : l'assistant de premier démarrage
@@ -4675,6 +4839,9 @@ function Reglages({ data, save, org, session, role, rafraichir }) {
     };
     if (gere)
         return (React.createElement(GererAcces, { membre: gere, org: org, close: () => setGere(null), termine: () => { setGere(null); chargerMembres(); } }));
+    if (ecran === "boutiques")
+        return React.createElement(Boutiques, { org: org, boutiques: data.boutiques || [],
+            recharger: rafraichir, close: () => setEcran(null) });
     if (ecran === "enseigne")
         return (React.createElement(Enseigne, { org: org, close: () => setEcran(null), onApplique: () => { setEcran(null); rafraichir(); } }));
     if (ecran === "historique")
@@ -4697,7 +4864,10 @@ function Reglages({ data, save, org, session, role, rafraichir }) {
             React.createElement("div", { className: "mt-3 flex items-center gap-1.5 border-t border-slate-100 pt-3 text-xs text-emerald-700" },
                 React.createElement(Check, { className: "h-3.5 w-3.5" }),
                 "Enregistr\u00E9 automatiquement, partag\u00E9 avec ton \u00E9quipe")),
-        React.createElement(Equipe, { org: org, session: session, role: role }),
+        React.createElement(Equipe, { org: org, session: session, role: role, boutiques: data.boutiques || [] }),
+        role === "admin" && React.createElement(Section, { titre: "ORGANISATION" }),
+        role === "admin" && React.createElement(Action, { onClick: () => setEcran("boutiques"), icone: React.createElement(Package, { className: "h-4 w-4" }) },
+            (data.boutiques && data.boutiques.length) ? `Mes boutiques (${data.boutiques.length})` : "Mes boutiques"),
         CFG.demanderConfig && role === "admin" && React.createElement(Section, { titre: "PERSONNALISATION" }),
         CFG.demanderConfig && role === "admin" && React.createElement(Action, { onClick: () => setEcran("enseigne"), icone: React.createElement(Settings2, { className: "h-4 w-4" }) }, "Marque et catalogue"),
         React.createElement(Section, { titre: "DONN\u00C9ES" }),
