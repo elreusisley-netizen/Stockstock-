@@ -919,7 +919,7 @@ create or replace function enregistrer_vente(
     p_boutique  uuid default null)
 returns jsonb language plpgsql security definer
 set search_path = public, pg_temp as $$
-declare deja jsonb; ids uuid[]; n integer; cible uuid;
+declare deja jsonb; ids uuid[]; n integer; cible uuid; caisse uuid;
 begin
   if auth.uid() is null then raise exception 'Connexion requise'; end if;
   if not est_membre(p_org) then raise exception 'Accès refusé'; end if;
@@ -930,8 +930,10 @@ begin
   select o.resultat into deja from operations o where o.id = p_op;
   if found then return deja; end if;
 
-  -- Une personne rattachée vend dans sa boutique, quoi qu'elle demande.
   cible := coalesce(ma_boutique(p_org), p_boutique);
+  -- Pas de caisse ouverte : la vente passe quand même. Refuser ici
+  -- bloquerait une vendeuse qui a oublié d'ouvrir, au pire moment.
+  caisse := caisse_ouverte(p_org, cible);
 
   select array_agg(x.id) into ids from (
     select a.id from articles a
@@ -958,17 +960,17 @@ begin
          date_vente = current_date, date_remise = current_date
    where id = any(ids);
 
-  deja := jsonb_build_object('articles', to_jsonb(ids),
-                             'quantite', n, 'montant', p_prix * n,
-                             'boutique', cible);
+  deja := jsonb_build_object('articles', to_jsonb(ids), 'quantite', n,
+                             'montant', p_prix * n, 'boutique', cible,
+                             'caisse', caisse);
 
-  insert into operations (id, organisation_id, type, charge, resultat, auteur)
+  insert into operations (id, organisation_id, type, charge, resultat, auteur, caisse_id)
   values (p_op, p_org, 'vente',
           jsonb_build_object('produit', p_produit, 'couleur', p_couleur,
                              'taille', p_taille, 'quantite', p_quantite,
                              'prix', p_prix, 'canal', p_canal,
                              'acheteur', p_acheteur, 'boutique', cible),
-          deja, auth.uid());
+          deja, auth.uid(), caisse);
 
   return deja;
 end $$;
@@ -1009,6 +1011,160 @@ begin
   return n;
 end $$;
 
+-- ------------------------------------ 11 quinquies. la caisse
+--  Ouverte le matin avec son fond, clôturée le soir en comptant ce
+--  qu'on a réellement. Le théorique vient des ventes enregistrées ;
+--  l'écart se constate et se commente, il ne se maquille jamais en
+--  retouchant une vente.
+--
+--  Écrit après enregistrer_vente, qui s'en sert : PostgreSQL ne résout
+--  ces appels qu'à l'exécution, et tout est en place bien avant le
+--  premier usage.
+
+-- ---------------------------------------------------------- 1. la table
+create table if not exists caisses (
+  id              uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references organisations on delete cascade,
+  boutique_id     uuid references boutiques on delete set null,
+
+  ouverte_par     uuid references profils,
+  ouverte_le      timestamptz not null default now(),
+  fond_initial    numeric(12,2) not null default 0,
+
+  cloturee_par    uuid references profils,
+  cloturee_le     timestamptz,
+  theorique       jsonb,      -- { "Espèces": 200000, "Mobile Money": 150000 }
+  compte          jsonb,      -- ce que la personne a réellement trouvé
+  ecart           numeric(12,2),
+  commentaire     text
+);
+create index if not exists idx_caisses_ouverte
+  on caisses (organisation_id, boutique_id, ouverte_par) where cloturee_le is null;
+create index if not exists idx_caisses_org on caisses (organisation_id, ouverte_le desc);
+
+alter table caisses enable row level security;
+
+--  Un vendeur ne voit que ses propres caisses ; les autres voient tout.
+drop policy if exists caisses_lecture on caisses;
+create policy caisses_lecture on caisses for select
+  using (voit_les_couts(organisation_id) or ouverte_par = auth.uid());
+--  Aucune écriture directe : seules les fonctions ci-dessous écrivent.
+
+-- --------------------------------------- 2. rattacher les ventes à la caisse
+alter table operations add column if not exists caisse_id uuid references caisses on delete set null;
+create index if not exists idx_operations_caisse on operations (caisse_id);
+
+create or replace function caisse_ouverte(p_org uuid, p_boutique uuid default null)
+returns uuid language sql stable security definer
+set search_path = public, pg_temp as $$
+  select c.id from caisses c
+   where c.organisation_id = p_org
+     and c.ouverte_par = auth.uid()
+     and c.cloturee_le is null
+     and c.boutique_id is not distinct from coalesce(p_boutique, ma_boutique(p_org))
+   order by c.ouverte_le desc
+   limit 1;
+$$;
+
+-- ------------------------------------------------------ 3. ouvrir la caisse
+create or replace function ouvrir_caisse(p_op uuid, p_org uuid,
+                                         p_fond numeric default 0,
+                                         p_boutique uuid default null)
+returns jsonb language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare deja jsonb; cible uuid; id_caisse uuid;
+begin
+  if auth.uid() is null then raise exception 'Connexion requise'; end if;
+  if not est_membre(p_org) then raise exception 'Accès refusé'; end if;
+  if p_op is null then raise exception 'Identifiant d''opération manquant'; end if;
+
+  select o.resultat into deja from operations o where o.id = p_op;
+  if found then return deja; end if;
+
+  cible := coalesce(ma_boutique(p_org), p_boutique);
+
+  if caisse_ouverte(p_org, cible) is not null then
+    raise exception 'Une caisse est déjà ouverte. Clôture-la avant d''en ouvrir une autre.';
+  end if;
+
+  insert into caisses (organisation_id, boutique_id, ouverte_par, fond_initial)
+  values (p_org, cible, auth.uid(), coalesce(p_fond, 0))
+  returning id into id_caisse;
+
+  deja := jsonb_build_object('caisse', id_caisse, 'fond', coalesce(p_fond, 0));
+  insert into operations (id, organisation_id, type, charge, resultat, auteur, caisse_id)
+  values (p_op, p_org, 'ouverture_caisse',
+          jsonb_build_object('fond', p_fond, 'boutique', cible),
+          deja, auth.uid(), id_caisse);
+  return deja;
+end $$;
+
+-- ------------------------- 4. ce que la caisse devrait contenir
+--  Calculé depuis les ventes réellement enregistrées, jamais saisi.
+create or replace function theorique_caisse(p_caisse uuid)
+returns jsonb language sql stable security definer
+set search_path = public, pg_temp as $$
+  select coalesce(jsonb_object_agg(canal, montant), '{}'::jsonb)
+    from (
+      select coalesce(nullif(trim(o.charge ->> 'canal'), ''), 'Non précisé') as canal,
+             sum((o.resultat ->> 'montant')::numeric) as montant
+        from operations o
+       where o.caisse_id = p_caisse and o.type = 'vente'
+       group by 1
+    ) s;
+$$;
+
+-- ----------------------------------------------------- 5. clôturer la caisse
+create or replace function cloturer_caisse(p_op uuid, p_caisse uuid,
+                                           p_compte jsonb,
+                                           p_commentaire text default null)
+returns jsonb language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare deja jsonb; c caisses; th jsonb; tot_th numeric; tot_cp numeric; e numeric;
+begin
+  if auth.uid() is null then raise exception 'Connexion requise'; end if;
+  if p_op is null then raise exception 'Identifiant d''opération manquant'; end if;
+
+  select o.resultat into deja from operations o where o.id = p_op;
+  if found then return deja; end if;
+
+  select * into c from caisses where id = p_caisse;
+  if c is null then raise exception 'Caisse introuvable'; end if;
+  if not est_membre(c.organisation_id) then raise exception 'Accès refusé'; end if;
+  if c.ouverte_par <> auth.uid() and not est_admin(c.organisation_id) then
+    raise exception 'Seule la personne qui a ouvert cette caisse, ou un administrateur, peut la clôturer.';
+  end if;
+  if c.cloturee_le is not null then
+    raise exception 'Cette caisse est déjà clôturée.';
+  end if;
+
+  th := theorique_caisse(p_caisse);
+
+  select coalesce(sum(value::numeric), 0) into tot_th from jsonb_each_text(th);
+  select coalesce(sum(value::numeric), 0) into tot_cp
+    from jsonb_each_text(coalesce(p_compte, '{}'::jsonb));
+
+  -- Le fond initial fait partie de ce qu'on doit retrouver en espèces.
+  tot_th := tot_th + coalesce(c.fond_initial, 0);
+  e := tot_cp - tot_th;
+
+  update caisses
+     set cloturee_par = auth.uid(), cloturee_le = now(),
+         theorique = th, compte = coalesce(p_compte, '{}'::jsonb),
+         ecart = e, commentaire = nullif(trim(coalesce(p_commentaire, '')), '')
+   where id = p_caisse;
+
+  deja := jsonb_build_object('caisse', p_caisse, 'theorique', tot_th,
+                             'compte', tot_cp, 'ecart', e, 'detail', th);
+
+  insert into operations (id, organisation_id, type, charge, resultat, auteur, caisse_id)
+  values (p_op, c.organisation_id, 'cloture_caisse',
+          jsonb_build_object('compte', p_compte, 'commentaire', p_commentaire),
+          deja, auth.uid(), p_caisse);
+
+  return deja;
+end $$;
+
 -- ------------------------------------------------------- 12. temps réel
 do $$ begin alter publication supabase_realtime add table articles;
 exception when duplicate_object then null; end $$;
@@ -1040,7 +1196,7 @@ select 'installation terminée' as resultat,
          where table_schema = 'public'
            and table_name in ('instance','organisations','profils','membres','invitations',
                               'produits','articles','reglages','journal','sauvegardes',
-                              'operations','boutiques')) as tables_attendues_12,
+                              'operations','boutiques','caisses')) as tables_attendues_13,
        (select count(*) from pg_proc where pronamespace = 'public'::regnamespace
          and proname in ('est_membre','est_admin','est_proprietaire','creer_organisation',
                          'rejoindre_par_invitation','retirer_membre','changer_role',
@@ -1048,6 +1204,8 @@ select 'installation terminée' as resultat,
                          'enregistrer_vente','annuler_vente',
                          'definir_actif','inviter','noter_connexion',
                          'ma_boutique','dans_ma_boutique','affecter_boutique',
-                         'ranger_stock_sans_boutique')) as fonctions_attendues_19,
+                         'ranger_stock_sans_boutique',
+                         'caisse_ouverte','ouvrir_caisse','theorique_caisse',
+                         'cloturer_caisse')) as fonctions_attendues_23,
        (select count(*) from pg_views where viewname in ('articles_vendeur','produits_vendeur')) as vues_vendeur_2,
        (select count(*) from pg_policies where schemaname = 'public') as politiques;

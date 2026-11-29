@@ -377,8 +377,8 @@ const Sparkles = mkIcon('<path d="m12 3-1.9 5.8L4 10.7l6.1 1.9L12 18.4l1.9-5.8 6
    ===================================================================== */
 const CFG = {
     "nom": "Stock",
-    "sbUrl": "https://vzuawuhbsmvxbxmmvpyq.supabase.co",
-    "sbKey": "sb_publishable_fSomy5IR79XV0uEn49GEvA_G61o0Jit",
+    "sbUrl": "https://A-REMPLIR.supabase.co",
+    "sbKey": "A-REMPLIR",
     "proprietaire": "",
     "demanderConfig": true,
     "reglages": null,
@@ -4279,6 +4279,7 @@ function AppVendeur({ data, org, moi, recharger, deconnexion }) {
     const onglets = [
         ["vendre", "Vendre", Euro],
         ["ventes", "Mes ventes", Check],
+        ["caisse", "Caisse", Reglage],
         ["stock", "Stock", Package],
     ];
     return (React.createElement("div", { className: "min-h-screen bg-slate-100 text-slate-900 antialiased",
@@ -4292,6 +4293,7 @@ function AppVendeur({ data, org, moi, recharger, deconnexion }) {
                     React.createElement(Cadenas, { className: "h-4 w-4 text-slate-500" }))),
             tab === "vendre" && React.createElement(EcranVendre, { data: data, org: org, onVendu: onVendu }),
             tab === "ventes" && React.createElement(EcranMesVentes, { data: data, org: org, moi: moi }),
+            tab === "caisse" && React.createElement(EcranCaisse, { org: org, moi: moi }),
             tab === "stock" && React.createElement(EcranStockVendeur, { data: data })),
         toast && React.createElement("div", { className: "fixed left-0 right-0 z-40 mx-auto max-w-sm px-4",
             style: { bottom: "calc(6rem + env(safe-area-inset-bottom))" } },
@@ -4572,6 +4574,294 @@ function ChoixBoutique({ membre, org, boutiques, close, termine }) {
         msg && React.createElement("p", { className: "mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" }, msg),
         React.createElement(Secondaire, { onClick: close, className: "mt-4 w-full" }, "Annuler")));
 }
+/* =============================== LA CAISSE ===============================
+   Ouvrir le matin avec son fond, suivre la journée, compter le soir.
+
+   Le montant théorique n'est jamais saisi : il vient des ventes
+   réellement enregistrées, et c'est la base qui le calcule — la même
+   fonction que celle utilisée à la clôture, pour que l'écran et le
+   résultat ne puissent pas diverger.
+
+   Un écart se constate et se commente. Il ne se corrige pas en
+   retouchant les ventes.
+   ========================================================================= */
+const idOperation = () => (crypto && crypto.randomUUID) ? crypto.randomUUID()
+    : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+        const r = (Math.random() * 16) | 0;
+        return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+    });
+
+const sommeValeurs = (o) => Object.values(o || {}).reduce((s, v) => s + (+v || 0), 0);
+
+function EcranCaisse({ org, moi, onChange }) {
+    const [caisse, setCaisse] = useState(undefined);  // undefined = on ne sait pas encore
+    const [theorique, setTheorique] = useState({});
+    const [fond, setFond] = useState("");
+    const [compte, setCompte] = useState({});
+    const [commentaire, setCommentaire] = useState("");
+    const [etape, setEtape] = useState("suivi");      // suivi | comptage
+    const [occupe, setOccupe] = useState(false);
+    const [msg, setMsg] = useState("");
+    const [passees, setPassees] = useState([]);
+
+    const charger = async () => {
+        const { data: ouvertes } = await sb.from("caisses")
+            .select("*").eq("organisation_id", org).is("cloturee_le", null)
+            .eq("ouverte_par", moi).order("ouverte_le", { ascending: false }).limit(1);
+        const c = (ouvertes && ouvertes[0]) || null;
+        setCaisse(c);
+        if (c) {
+            const { data: th } = await sb.rpc("theorique_caisse", { p_caisse: c.id });
+            setTheorique(th || {});
+        }
+        const { data: h } = await sb.from("caisses")
+            .select("*").eq("organisation_id", org).not("cloturee_le", "is", null)
+            .order("cloturee_le", { ascending: false }).limit(10);
+        setPassees(h || []);
+    };
+    useEffect(() => { charger(); }, [org, moi]);
+
+    const ouvrir = async () => {
+        setOccupe(true);
+        setMsg("");
+        const { error } = await sb.rpc("ouvrir_caisse", {
+            p_op: idOperation(), p_org: org,
+            p_fond: fond.trim() === "" ? 0 : (parseFloat(fond.replace(",", ".")) || 0),
+        });
+        setOccupe(false);
+        if (error) {
+            setMsg(error.message);
+            return;
+        }
+        setFond("");
+        charger();
+    };
+
+    const cloturer = async () => {
+        setOccupe(true);
+        setMsg("");
+        const propre = {};
+        Object.keys(compte).forEach((k) => {
+            const v = parseFloat(String(compte[k]).replace(",", "."));
+            if (!isNaN(v))
+                propre[k] = v;
+        });
+        const { error } = await sb.rpc("cloturer_caisse", {
+            p_op: idOperation(), p_caisse: caisse.id,
+            p_compte: propre, p_commentaire: commentaire.trim() || null,
+        });
+        setOccupe(false);
+        if (error) {
+            setMsg(error.message);
+            return;
+        }
+        setCompte({});
+        setCommentaire("");
+        setEtape("suivi");
+        charger();
+        if (onChange)
+            onChange();
+    };
+
+    if (caisse === undefined)
+        return React.createElement("p", { className: "py-12 text-center text-sm text-slate-400" }, "Chargement…");
+
+    const heure = (t) => new Date(t).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    const jour = (t) => new Date(t).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+
+    /* ---------------------------------------------------- pas de caisse */
+    if (!caisse)
+        return (React.createElement("div", { className: "space-y-4 px-4" },
+            React.createElement("div", { className: "rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" },
+                React.createElement("div", { className: "text-sm font-medium" }, "Aucune caisse ouverte"),
+                React.createElement("p", { className: "mt-1 text-sm leading-relaxed text-slate-500" },
+                    "Ouvre ta caisse en début de journée. Tes ventes y seront rattachées, et tu pourras la clôturer ce soir en comptant ce que tu as réellement."),
+                React.createElement(Champ, { label: "Fond de caisse (facultatif)" },
+                    React.createElement("input", { value: fond, onChange: (e) => setFond(e.target.value),
+                        inputMode: "decimal", placeholder: "0", className: inputCls })),
+                msg && React.createElement("p", { className: "mb-3 rounded-xl bg-red-50 p-3 text-sm text-red-800" }, msg),
+                React.createElement("button", { onClick: ouvrir, disabled: occupe,
+                    style: { backgroundColor: accent(), opacity: occupe ? 0.4 : 1 },
+                    className: "w-full rounded-xl py-3.5 text-center font-medium text-white" },
+                    occupe ? "Ouverture…" : "Ouvrir la caisse")),
+            passees.length > 0 && React.createElement(HistoriqueCaisses, { passees: passees, jour: jour })));
+
+    const totalTh = sommeValeurs(theorique) + (+caisse.fond_initial || 0);
+    const moyens = [...new Set(Object.keys(theorique).concat(REG.canaux || []))];
+
+    /* ----------------------------------------------------- le comptage */
+    if (etape === "comptage") {
+        const totalCompte = sommeValeurs(compte);
+        const ecart = totalCompte - totalTh;
+        return (React.createElement("div", { className: "space-y-4 px-4" },
+            React.createElement("div", { className: "rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" },
+                React.createElement("div", { className: "text-sm font-medium" }, "Compte ce que tu as"),
+                React.createElement("p", { className: "mt-1 mb-2 text-sm leading-relaxed text-slate-500" },
+                    "Saisis ce que tu trouves réellement, pas ce qui devrait y être. Un écart n'est pas une faute : il se constate."),
+                moyens.map((m) => (React.createElement(Champ, { key: m, label: m },
+                    React.createElement("input", { value: compte[m] === undefined ? "" : compte[m],
+                        onChange: (e) => setCompte({ ...compte, [m]: e.target.value }),
+                        inputMode: "decimal", placeholder: "0", className: inputCls }),
+                    React.createElement("p", { className: "mt-1 text-xs text-slate-400" },
+                        "attendu : ", eur(+theorique[m] || 0),
+                        m === "Espèces" && +caisse.fond_initial ? " + " + eur(+caisse.fond_initial) + " de fond" : "")))),
+                React.createElement(Champ, { label: "Commentaire (facultatif)" },
+                    React.createElement("textarea", { value: commentaire, onChange: (e) => setCommentaire(e.target.value),
+                        rows: 2, placeholder: "une explication si tu en as une",
+                        className: inputCls + " resize-none text-sm" }))),
+
+            React.createElement("div", { className: "rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" },
+                React.createElement(LigneSomme, { libelle: "Attendu", valeur: eur(totalTh) }),
+                React.createElement(LigneSomme, { libelle: "Compté", valeur: eur(totalCompte) }),
+                React.createElement("div", { className: "mt-2 flex items-baseline justify-between border-t border-slate-100 pt-2" },
+                    React.createElement("span", { className: "text-sm font-medium" }, "Écart"),
+                    React.createElement("span", { className: "text-xl font-semibold tabular-nums",
+                        style: { color: ecart === 0 ? "var(--gain)" : "var(--alerte)" } },
+                        ecart > 0 ? "+" : "", eur(ecart)))),
+
+            msg && React.createElement("p", { className: "rounded-xl bg-red-50 p-3 text-sm text-red-800" }, msg),
+            React.createElement("div", { className: "flex gap-2" },
+                React.createElement(Secondaire, { onClick: () => setEtape("suivi"), className: "flex-1" }, "Retour"),
+                React.createElement("button", { onClick: cloturer, disabled: occupe,
+                    style: { backgroundColor: accent(), opacity: occupe ? 0.4 : 1 },
+                    className: "flex-1 rounded-xl py-3.5 text-center font-medium text-white" },
+                    occupe ? "Clôture…" : "Clôturer"))));
+    }
+
+    /* ------------------------------------------------------- le suivi */
+    return (React.createElement("div", { className: "space-y-4 px-4" },
+        React.createElement("div", { className: "rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" },
+            React.createElement("div", { className: "flex items-baseline justify-between" },
+                React.createElement("span", { className: "text-xs font-medium", style: { color: "var(--muet-fort)" } }, "Caisse ouverte"),
+                React.createElement("span", { className: "text-xs text-slate-400" }, "depuis ", heure(caisse.ouverte_le))),
+            React.createElement("div", { className: "mt-1.5 text-3xl font-semibold tabular-nums tracking-tight" }, eur(totalTh)),
+            React.createElement("div", { className: "mt-3 space-y-1 border-t border-slate-100 pt-3" },
+                +caisse.fond_initial > 0 && React.createElement(LigneSomme, { libelle: "Fond de caisse", valeur: eur(+caisse.fond_initial) }),
+                Object.keys(theorique).length === 0
+                    ? React.createElement("p", { className: "text-sm text-slate-400" }, "Aucune vente pour l'instant.")
+                    : Object.keys(theorique).map((m) => (React.createElement(LigneSomme, { key: m, libelle: m, valeur: eur(+theorique[m] || 0) }))))),
+        React.createElement("button", { onClick: () => setEtape("comptage"),
+            style: { backgroundColor: accent() },
+            className: "w-full rounded-xl py-3.5 text-center font-medium text-white" }, "Clôturer la caisse"),
+        passees.length > 0 && React.createElement(HistoriqueCaisses, { passees: passees, jour: jour })));
+}
+
+/* ===================== LE SUIVI CÔTÉ ADMINISTRATEUR ======================
+   Le cahier des charges demande que l'écart soit visible par les
+   administrateurs. La politique de lecture le permet déjà ; il manquait
+   l'écran. On montre les caisses ouvertes en ce moment, puis les
+   clôtures passées avec, pour chacune, le détail moyen par moyen.
+
+   Rien n'est modifiable ici : un écart se lit, il ne se rattrape pas.
+   ========================================================================= */
+function CaissesAdmin({ org, close }) {
+    const [liste, setListe] = useState(null);
+    const [noms, setNoms] = useState({});
+    const [ouvert, setOuvert] = useState(null);
+
+    useEffect(() => {
+        (async () => {
+            const { data } = await sb.from("caisses").select("*")
+                .eq("organisation_id", org).order("ouverte_le", { ascending: false }).limit(60);
+            setListe(data || []);
+            const { data: m } = await sb.from("membres")
+                .select("profil_id, profils(email)").eq("organisation_id", org);
+            const n = {};
+            (m || []).forEach((x) => { n[x.profil_id] = (x.profils && x.profils.email) || ""; });
+            setNoms(n);
+        })();
+    }, [org]);
+
+    const qui = (id) => (noms[id] || "").split("@")[0] || "—";
+    const quand = (t) => new Date(t).toLocaleDateString("fr-FR",
+        { weekday: "short", day: "numeric", month: "short" });
+    const heure = (t) => new Date(t).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+
+    if (liste === null)
+        return React.createElement(Sheet, { titre: "Caisses", close: close },
+            React.createElement("p", { className: "py-10 text-center text-sm text-slate-400" }, "Chargement…"));
+
+    const ouvertes = liste.filter((c) => !c.cloturee_le);
+    const fermees = liste.filter((c) => c.cloturee_le);
+    const cumul = fermees.reduce((s, c) => s + (+c.ecart || 0), 0);
+    const ecarts = fermees.filter((c) => (+c.ecart || 0) !== 0).length;
+
+    return (React.createElement(Sheet, { titre: "Caisses", close: close },
+        liste.length === 0
+            ? React.createElement("p", { className: "py-10 text-center text-sm leading-relaxed text-slate-400" },
+                "Aucune caisse pour l'instant. Elles apparaîtront ici dès qu'un vendeur en ouvrira une.")
+            : React.createElement(React.Fragment, null,
+                ouvertes.length > 0 && React.createElement("div", { className: "mb-4" },
+                    React.createElement("div", { className: "mb-1.5 text-xs font-medium tracking-wide text-slate-400" }, "OUVERTES EN CE MOMENT"),
+                    React.createElement("div", { className: "divide-y divide-slate-100 rounded-xl ring-1 ring-slate-200" },
+                        ouvertes.map((c) => (React.createElement("div", { key: c.id, className: "flex items-baseline justify-between gap-3 p-3" },
+                            React.createElement("span", { className: "truncate text-sm font-medium" }, qui(c.ouverte_par)),
+                            React.createElement("span", { className: "shrink-0 text-xs text-slate-400" },
+                                "depuis ", heure(c.ouverte_le),
+                                +c.fond_initial > 0 ? " · fond " + eur(+c.fond_initial) : "")))))),
+
+                fermees.length > 0 && React.createElement(React.Fragment, null,
+                    React.createElement("div", { className: "mb-3 rounded-xl p-3", style: { backgroundColor: "var(--doux,#F8FAFC)" } },
+                        React.createElement("div", { className: "flex items-baseline justify-between" },
+                            React.createElement("span", { className: "text-sm text-slate-500" },
+                                "Écart cumulé sur ", fermees.length, " clôture", fermees.length > 1 ? "s" : ""),
+                            React.createElement("span", { className: "text-lg font-semibold tabular-nums",
+                                style: { color: cumul === 0 ? "var(--gain)" : "var(--alerte)" } },
+                                cumul > 0 ? "+" : "", eur(cumul))),
+                        React.createElement("p", { className: "mt-0.5 text-xs text-slate-400" },
+                            ecarts === 0 ? "Aucune clôture en écart."
+                                : ecarts + " clôture" + (ecarts > 1 ? "s" : "") + " avec un écart.")),
+
+                    React.createElement("div", { className: "mb-1.5 text-xs font-medium tracking-wide text-slate-400" }, "CLÔTURES"),
+                    React.createElement("div", { className: "divide-y divide-slate-100 rounded-xl ring-1 ring-slate-200" },
+                        fermees.map((c) => {
+                            const e = +c.ecart || 0;
+                            const deplie = ouvert === c.id;
+                            const moyens = [...new Set(Object.keys(c.theorique || {}).concat(Object.keys(c.compte || {})))];
+                            return (React.createElement("div", { key: c.id },
+                                React.createElement("button", { onClick: () => setOuvert(deplie ? null : c.id),
+                                    className: "flex w-full items-center justify-between gap-3 p-3 text-left active:bg-slate-50" },
+                                    React.createElement("span", { className: "min-w-0" },
+                                        React.createElement("span", { className: "block text-sm font-medium" }, quand(c.cloturee_le)),
+                                        React.createElement("span", { className: "block truncate text-xs text-slate-400" },
+                                            qui(c.ouverte_par), " · clôturée à ", heure(c.cloturee_le))),
+                                    React.createElement("span", { className: "shrink-0 text-sm font-semibold tabular-nums",
+                                        style: { color: e === 0 ? "var(--gain)" : "var(--alerte)" } },
+                                        e > 0 ? "+" : "", eur(e))),
+                                deplie && React.createElement("div", { className: "space-y-1 px-3 pb-3" },
+                                    +c.fond_initial > 0 && React.createElement(LigneSomme, { libelle: "Fond de caisse", valeur: eur(+c.fond_initial) }),
+                                    moyens.map((m) => (React.createElement("div", { key: m, className: "flex items-baseline justify-between gap-3" },
+                                        React.createElement("span", { className: "min-w-0 truncate text-sm text-slate-500" }, m),
+                                        React.createElement("span", { className: "shrink-0 text-right" },
+                                            React.createElement("span", { className: "block text-sm font-medium tabular-nums" },
+                                                eur(+(c.compte || {})[m] || 0)),
+                                            React.createElement("span", { className: "block text-xs tabular-nums text-slate-400" },
+                                                "attendu ", eur(+(c.theorique || {})[m] || 0)))))),
+                                    React.createElement("p", { className: "mt-1.5 border-t border-slate-100 pt-1.5 text-sm leading-relaxed text-slate-500" },
+                                        c.commentaire || "Aucun commentaire laissé à la clôture."))));
+                        }))))));
+}
+
+function LigneSomme({ libelle, valeur }) {
+    return React.createElement("div", { className: "flex items-baseline justify-between" },
+        React.createElement("span", { className: "text-sm text-slate-500" }, libelle),
+        React.createElement("span", { className: "text-sm font-medium tabular-nums" }, valeur));
+}
+
+function HistoriqueCaisses({ passees, jour }) {
+    return (React.createElement("div", null,
+        React.createElement("div", { className: "mb-1.5 px-1 text-xs font-medium text-slate-500" }, "Clôtures précédentes"),
+        React.createElement("div", { className: "divide-y divide-slate-100 rounded-2xl bg-white shadow-sm ring-1 ring-slate-200" }, passees.map((c) => (React.createElement("div", { key: c.id, className: "flex items-center justify-between gap-3 p-4" },
+            React.createElement("span", { className: "min-w-0" },
+                React.createElement("span", { className: "block text-sm font-medium" }, jour(c.cloturee_le)),
+                React.createElement("span", { className: "block truncate text-xs text-slate-400" },
+                    c.commentaire || "sans commentaire")),
+            React.createElement("span", { className: "shrink-0 text-right" },
+                React.createElement("span", { className: "block text-sm font-semibold tabular-nums",
+                    style: { color: (+c.ecart || 0) === 0 ? "var(--gain)" : "var(--alerte)" } },
+                    (+c.ecart || 0) > 0 ? "+" : "", eur(+c.ecart || 0)),
+                React.createElement("span", { className: "block text-xs text-slate-400" }, "écart"))))))));
+}
 /* ------------------------- marque et catalogue ----------------------------
    Un seul écran sert deux usages : l'assistant de premier démarrage
    (plein écran, pas de croix) et la modification depuis les réglages
@@ -4842,6 +5132,8 @@ function Reglages({ data, save, org, session, role, rafraichir }) {
     if (ecran === "boutiques")
         return React.createElement(Boutiques, { org: org, boutiques: data.boutiques || [],
             recharger: rafraichir, close: () => setEcran(null) });
+    if (ecran === "caisses")
+        return React.createElement(CaissesAdmin, { org: org, close: () => setEcran(null) });
     if (ecran === "enseigne")
         return (React.createElement(Enseigne, { org: org, close: () => setEcran(null), onApplique: () => { setEcran(null); rafraichir(); } }));
     if (ecran === "historique")
@@ -4868,6 +5160,7 @@ function Reglages({ data, save, org, session, role, rafraichir }) {
         role === "admin" && React.createElement(Section, { titre: "ORGANISATION" }),
         role === "admin" && React.createElement(Action, { onClick: () => setEcran("boutiques"), icone: React.createElement(Package, { className: "h-4 w-4" }) },
             (data.boutiques && data.boutiques.length) ? `Mes boutiques (${data.boutiques.length})` : "Mes boutiques"),
+        role === "admin" && React.createElement(Action, { onClick: () => setEcran("caisses"), icone: React.createElement(Euro, { className: "h-4 w-4" }) }, "Caisses et \u00E9carts"),
         CFG.demanderConfig && role === "admin" && React.createElement(Section, { titre: "PERSONNALISATION" }),
         CFG.demanderConfig && role === "admin" && React.createElement(Action, { onClick: () => setEcran("enseigne"), icone: React.createElement(Settings2, { className: "h-4 w-4" }) }, "Marque et catalogue"),
         React.createElement(Section, { titre: "DONN\u00C9ES" }),
