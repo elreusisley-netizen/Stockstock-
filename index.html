@@ -566,6 +566,12 @@ function appliquerReglages(v) {
     else
         r.style.removeProperty("--accent");
 }
+/* Le rôle vivant hors de React : charger() en a besoin avant le premier
+   rendu, pour savoir quelle table interroger. */
+let ROLE_COURANT = null;
+function poserRole(r) { ROLE_COURANT = r || null; return ROLE_COURANT; }
+const estVendeur = () => ROLE_COURANT === "vendeur";
+
 function echelleValeurs(id) {
     const e = (REG.echelles || []).find((x) => x.id === id);
     return e ? e.valeurs || [] : [];
@@ -704,8 +710,11 @@ function sequenceur() {
 }
 async function charger(org) {
     const [p, a] = await Promise.all([
-        sb.from("produits").select("*").eq("organisation_id", org).is("supprime_le", null),
-        sb.from("articles").select("*").eq("organisation_id", org).is("supprime_le", null),
+        // La vendeuse lit des vues sans coût : la table lui est fermée.
+        sb.from(estVendeur() ? "produits_vendeur" : "produits")
+          .select("*").eq("organisation_id", org).is("supprime_le", null),
+        sb.from(estVendeur() ? "articles_vendeur" : "articles")
+          .select("*").eq("organisation_id", org).is("supprime_le", null),
     ]);
     if (p.error)
         throw p.error;
@@ -714,7 +723,8 @@ async function charger(org) {
     return {
         seq: 1,
         produits: (p.data || []).map((r) => ({ id: r.id, nom: r.nom, echelle: r.echelle || echelleDefaut(),
-            photo: r.photo || null, creeLe: r.cree_le || null })),
+            photo: r.photo || null, prixVente: r.prix_vente == null ? null : +r.prix_vente,
+            creeLe: r.cree_le || null })),
         articles: (a.data || []).map(artDepuisBase),
     };
 }
@@ -728,7 +738,8 @@ async function synchroniser(avant, apres, org) {
     const pNeufs = apres.produits.filter((p) => neuf(p.id));
     if (pNeufs.length) {
         const { data, error } = await sb.from("produits")
-            .insert(pNeufs.map((p) => ({ organisation_id: org, nom: p.nom, echelle: p.echelle, photo: p.photo || null })))
+            .insert(pNeufs.map((p) => ({ organisation_id: org, nom: p.nom, echelle: p.echelle,
+            photo: p.photo || null, prix_vente: p.prixVente == null ? null : p.prixVente })))
             .select();
         if (error)
             throw new Error("Produits : " + error.message);
@@ -747,9 +758,11 @@ async function synchroniser(avant, apres, org) {
         if (neuf(p.id))
             continue;
         const a0 = avantP.get(p.id);
-        if (a0 && (a0.nom !== p.nom || (a0.photo || null) !== (p.photo || null))) {
+        if (a0 && (a0.nom !== p.nom || (a0.photo || null) !== (p.photo || null)
+            || (a0.prixVente == null ? null : +a0.prixVente) !== (p.prixVente == null ? null : +p.prixVente))) {
             const { error } = await sb.from("produits")
-                .update({ nom: p.nom, photo: p.photo || null }).eq("id", p.id);
+                .update({ nom: p.nom, photo: p.photo || null,
+                    prix_vente: p.prixVente == null ? null : p.prixVente }).eq("id", p.id);
             if (error)
                 throw error;
         }
@@ -846,7 +859,7 @@ function App() {
                 const lireRole = async (orgId) => {
                     const { data: r } = await sb.from("membres").select("role")
                         .eq("organisation_id", orgId).eq("profil_id", session.user.id).limit(1);
-                    setRole((r && r[0] && r[0].role) || "membre");
+                    setRole(poserRole((r && r[0] && r[0].role) || "membre"));
                 };
                 // 1. déjà membre ?
                 const { data: m, error } = await sb.from("membres")
@@ -855,7 +868,7 @@ function App() {
                     throw error;
                 if (m && m.length) {
                     setOrg(m[0].organisation_id);
-                    setRole(m[0].role || "membre");
+                    setRole(poserRole(m[0].role || "membre"));
                     return;
                 }
                 // 2. une invitation valable à son nom ?
@@ -955,7 +968,7 @@ function App() {
                 setRefus(true);
             }
             else
-                setRole(data[0].role || "membre");
+                setRole(poserRole(data[0].role || "membre"));
         };
         const canal = sb.channel("stock-" + org)
             .on("postgres_changes", { event: "*", schema: "public", table: "articles",
@@ -1019,6 +1032,11 @@ function App() {
             : React.createElement(Attente, null);
     if (!data)
         return (React.createElement("div", { className: "p-8 text-center text-sm text-slate-400" }, err ? React.createElement("span", { className: "text-red-700" }, err) : "Chargement de ton stock…"));
+    // La vendeuse a ses propres écrans : aucun chiffre de marge n'y est
+    // seulement calculé, puisque la base ne lui envoie pas les coûts.
+    if (role === "vendeur")
+        return React.createElement(AppVendeur, { data: data, org: org, moi: session.user.id,
+            recharger: recharger, deconnexion: () => sb.auth.signOut() });
     const vide = data.articles.length === 0;
     return (React.createElement("div", { className: "min-h-screen bg-slate-100 text-slate-900 antialiased", style: { paddingBottom: "calc(7rem + env(safe-area-inset-bottom))" } },
         React.createElement("div", { className: "mx-auto max-w-2xl" },
@@ -3342,6 +3360,8 @@ function Produit({ data, save, flash, id, close, org }) {
     const p0 = data.produits.find((p) => p.id === id);
     const [nom, setNom] = useState((p0 === null || p0 === void 0 ? void 0 : p0.nom) || "");
     const [photo, setPhoto] = useState((p0 === null || p0 === void 0 ? void 0 : p0.photo) || null);
+    // Prix affiché à la vendeuse. Elle le lit, elle ne le fixe pas.
+    const [prixVente, setPrixVente] = useState((p0 && p0.prixVente != null) ? String(p0.prixVente) : "");
     const [conf, setConf] = useState(false);
     const [confVentes, setConfVentes] = useState(false);
     const nbVendus = data.articles.filter((a) => a.produitId === id && a.statut === "vendu").length;
@@ -3361,6 +3381,7 @@ function Produit({ data, save, flash, id, close, org }) {
         const cible = next.produits.find((p) => p.id === id);
         cible.nom = nom.trim() || p0.nom;
         cible.photo = photo;
+        cible.prixVente = prixVente.trim() === "" ? null : (parseFloat(prixVente.replace(",", ".")) || 0);
         let n = 0;
         next.articles.forEach((a) => {
             if (coloris[a.id] !== undefined && (a.couleur || "") !== coloris[a.id].trim()) {
@@ -3389,6 +3410,11 @@ function Produit({ data, save, flash, id, close, org }) {
     };
     return (React.createElement(Sheet, { titre: "Modifier le produit", close: close },
         CFG.hero === "boutique" && org && React.createElement(ChampPhoto, { org: org, produitId: id, photo: photo, onPhoto: setPhoto }),
+        React.createElement(Champ, { label: "Prix de vente" },
+            React.createElement("input", { value: prixVente, onChange: (e) => setPrixVente(e.target.value),
+                inputMode: "decimal", placeholder: "laisser vide si variable", className: inputCls }),
+            React.createElement("p", { className: "mt-1.5 text-xs text-slate-400" },
+                "C'est ce prix que voit l'équipe de vente. Sans lui, elle ne peut pas enregistrer de vente.")),
         React.createElement(Champ, { label: "Nom" },
             React.createElement("input", { value: nom, onChange: (e) => setNom(e.target.value), autoFocus: true, className: inputCls })),
         React.createElement("p", { className: "mb-4 text-xs text-slate-400" },
@@ -3971,6 +3997,279 @@ function ChampPhoto({ org, produitId, photo, onPhoto }) {
                 React.createElement("input", { type: "file", accept: "image/*", onChange: prendre, disabled: occupe, className: "hidden" })),
             photo && !occupe && React.createElement("button", { onClick: () => { effacerPhoto(photo); onPhoto(null); }, className: "text-sm text-slate-400" }, "Retirer")),
         msg && React.createElement("p", { className: "mt-2 text-xs", style: { color: "var(--alerte)" } }, msg)));
+}
+/* ========================== INTERFACE VENDEUSE ===========================
+   Un jeu d'écrans à part, et non l'écran administrateur dont on aurait
+   caché des boutons : une marge oubliée quelque part suffirait à
+   trahir un prix d'achat. Ici, ces chiffres ne sont même pas chargés —
+   la base ne les envoie pas.
+
+   Trois écrans : vendre, ses ventes, son stock.
+   ========================================================================= */
+
+/* Regroupe le stock par produit et par déclinaison. La vendeuse
+   raisonne en « combien il m'en reste », pas en lignes de base. */
+function stockVendeur(data) {
+    const par = new Map();
+    data.articles.forEach((a) => {
+        if (a.supprime || a.statut !== "stock")
+            return;
+        const cle = a.produitId + "|" + (a.couleur || "") + "|" + (a.taille || "");
+        const d = par.get(cle) || { cle, produitId: a.produitId, couleur: a.couleur || "",
+            taille: a.taille || "", n: 0 };
+        d.n += 1;
+        par.set(cle, d);
+    });
+    return [...par.values()].map((d) => {
+        const p = data.produits.find((x) => x.id === d.produitId);
+        return { ...d, nom: (p && p.nom) || "Produit", photo: p && p.photo,
+            prix: p && p.prixVente != null ? +p.prixVente : null };
+    }).sort((a, b) => a.nom.localeCompare(b.nom) || a.taille.localeCompare(b.taille));
+}
+
+/* --------------------------- l'écran de vente ---------------------------- */
+function FeuilleVente({ ligne, org, onFait, close }) {
+    const [qte, setQte] = useState(1);
+    const [canal, setCanal] = useState((REG.canaux && REG.canaux[0]) || "Espèces");
+    const [acheteur, setAcheteur] = useState("");
+    const [etape, setEtape] = useState("saisie"); // saisie | confirmation
+    const [occupe, setOccupe] = useState(false);
+    const [msg, setMsg] = useState("");
+    const total = ligne.prix != null ? ligne.prix * qte : null;
+
+    const valider = async () => {
+        setOccupe(true);
+        setMsg("");
+        // L'identifiant est fabriqué ici : si le réseau coupe et que l'on
+        // réessaie, le serveur reconnaît la vente déjà passée.
+        const op = (crypto && crypto.randomUUID) ? crypto.randomUUID()
+            : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+                const r = (Math.random() * 16) | 0;
+                return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+            });
+        const { data: r, error } = await sb.rpc("enregistrer_vente", {
+            p_op: op, p_org: org, p_produit: ligne.produitId,
+            p_couleur: ligne.couleur || null, p_taille: ligne.taille || null,
+            p_quantite: qte, p_prix: ligne.prix, p_canal: canal,
+            p_acheteur: acheteur.trim() || null,
+        });
+        if (error) {
+            setMsg(error.message || String(error));
+            setOccupe(false);
+            setEtape("saisie");
+            return;
+        }
+        onFait(r);
+    };
+
+    if (etape === "confirmation")
+        return (React.createElement(Sheet, { titre: "Confirmer la vente", close: close },
+            React.createElement("div", { className: "rounded-2xl bg-white p-4 ring-1 ring-slate-200" },
+                React.createElement("div", { className: "flex items-center gap-3" },
+                    React.createElement(Vignette, { nom: ligne.nom, photo: ligne.photo, taille: 48 }),
+                    React.createElement("div", { className: "min-w-0" },
+                        React.createElement("div", { className: "truncate font-medium" }, ligne.nom),
+                        React.createElement("div", { className: "text-xs text-slate-500" },
+                            [ligne.couleur, ligne.taille].filter(Boolean).join(" · ")))),
+                React.createElement("div", { className: "mt-4 space-y-1.5 text-sm" },
+                    React.createElement("div", { className: "flex justify-between" },
+                        React.createElement("span", { className: "text-slate-500" }, "Quantité"),
+                        React.createElement("span", { className: "font-medium tabular-nums" }, qte)),
+                    React.createElement("div", { className: "flex justify-between" },
+                        React.createElement("span", { className: "text-slate-500" }, "Paiement"),
+                        React.createElement("span", { className: "font-medium" }, canal)),
+                    acheteur.trim() && React.createElement("div", { className: "flex justify-between" },
+                        React.createElement("span", { className: "text-slate-500" }, "Client"),
+                        React.createElement("span", { className: "font-medium" }, acheteur.trim())),
+                    React.createElement("div", { className: "flex justify-between border-t border-slate-100 pt-2" },
+                        React.createElement("span", { className: "text-slate-500" }, "Total"),
+                        React.createElement("span", { className: "text-lg font-semibold tabular-nums" }, total != null ? eur(total) : "—")))),
+            msg && React.createElement("p", { className: "mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800" }, msg),
+            React.createElement("div", { className: "mt-4 flex gap-2" },
+                React.createElement(Secondaire, { onClick: () => setEtape("saisie"), className: "flex-1" }, "Modifier"),
+                React.createElement("button", { onClick: valider, disabled: occupe,
+                    style: { backgroundColor: accent(), opacity: occupe ? 0.4 : 1 },
+                    className: "flex-1 rounded-xl py-3.5 text-center font-medium text-white" },
+                    occupe ? "Enregistrement…" : "Valider la vente"))));
+
+    return (React.createElement(Sheet, { titre: "Nouvelle vente", close: close },
+        React.createElement("div", { className: "flex items-center gap-3 rounded-2xl bg-white p-4 ring-1 ring-slate-200" },
+            React.createElement(Vignette, { nom: ligne.nom, photo: ligne.photo, taille: 48 }),
+            React.createElement("div", { className: "min-w-0 flex-1" },
+                React.createElement("div", { className: "truncate font-medium" }, ligne.nom),
+                React.createElement("div", { className: "text-xs text-slate-500" },
+                    [ligne.couleur, ligne.taille].filter(Boolean).join(" · ") || "sans déclinaison")),
+            React.createElement("div", { className: "shrink-0 text-right" },
+                React.createElement("div", { className: "font-semibold tabular-nums" }, ligne.prix != null ? eur(ligne.prix) : "prix ?"),
+                React.createElement("div", { className: "text-xs text-slate-400" }, ligne.n, " en stock"))),
+
+        ligne.prix == null && React.createElement("p", { className: "mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-800" },
+            "Ce produit n'a pas encore de prix de vente. Demande à ton responsable de le renseigner."),
+
+        React.createElement(Champ, { label: "Quantité" },
+            React.createElement("div", { className: "flex items-center gap-3" },
+                React.createElement("button", { onClick: () => setQte((q) => Math.max(1, q - 1)),
+                    className: "flex items-center justify-center rounded-xl bg-white ring-1 ring-slate-200 active:bg-slate-50",
+                    style: { width: 52, height: 52, fontSize: 22 } }, "−"),
+                React.createElement("div", { className: "flex-1 text-center text-2xl font-semibold tabular-nums" }, qte),
+                React.createElement("button", { onClick: () => setQte((q) => Math.min(ligne.n, q + 1)),
+                    className: "flex items-center justify-center rounded-xl bg-white ring-1 ring-slate-200 active:bg-slate-50",
+                    style: { width: 52, height: 52, fontSize: 22 } }, "+"))),
+
+        React.createElement(Champ, { label: "Moyen de paiement" },
+            React.createElement("div", { className: "flex flex-wrap gap-2" }, (REG.canaux || []).map((c) => (React.createElement("button", { key: c, onClick: () => setCanal(c),
+                className: `rounded-full px-3.5 py-2 text-sm font-medium ${canal === c ? "text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"}`,
+                style: canal === c ? { backgroundColor: accent() } : undefined }, c))))),
+
+        React.createElement(Champ, { label: "Client (facultatif)" },
+            React.createElement("input", { value: acheteur, onChange: (e) => setAcheteur(e.target.value),
+                placeholder: "Nom du client", className: inputCls })),
+
+        React.createElement("div", { className: "mt-2 flex items-baseline justify-between rounded-2xl bg-white p-4 ring-1 ring-slate-200" },
+            React.createElement("span", { className: "text-sm text-slate-500" }, "Total"),
+            React.createElement("span", { className: "text-2xl font-semibold tabular-nums" }, total != null ? eur(total) : "—")),
+
+        React.createElement("button", { onClick: () => setEtape("confirmation"), disabled: ligne.prix == null,
+            style: { backgroundColor: accent(), opacity: ligne.prix == null ? 0.4 : 1 },
+            className: "mt-4 w-full rounded-xl py-3.5 text-center font-medium text-white" }, "Continuer")));
+}
+
+function EcranVendre({ data, org, onVendu }) {
+    const [recherche, setRecherche] = useState("");
+    const [ligne, setLigne] = useState(null);
+    const lignes = stockVendeur(data).filter((l) => {
+        const q = recherche.trim().toLowerCase();
+        return !q || (l.nom + " " + l.couleur + " " + l.taille).toLowerCase().includes(q);
+    });
+    return (React.createElement("div", { className: "space-y-3 px-4" },
+        React.createElement("div", { className: "relative" },
+            React.createElement(Search, { className: "pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" }),
+            React.createElement("input", { value: recherche, onChange: (e) => setRecherche(e.target.value),
+                placeholder: "Chercher un produit", className: inputCls,
+                style: { paddingLeft: "2.25rem" } })),
+        !lignes.length && React.createElement("p", { className: "py-12 text-center text-sm text-slate-400" },
+            recherche ? "Aucun produit ne correspond." : "Aucun article en stock."),
+        React.createElement("div", { className: "divide-y divide-slate-100 rounded-2xl bg-white shadow-sm ring-1 ring-slate-200" }, lignes.map((l) => (React.createElement("button", { key: l.cle, onClick: () => setLigne(l),
+            className: "flex w-full items-center gap-3 p-4 text-left active:bg-slate-50" },
+            React.createElement(Vignette, { nom: l.nom, photo: l.photo }),
+            React.createElement("div", { className: "min-w-0 flex-1" },
+                React.createElement("div", { className: "truncate font-medium" }, l.nom),
+                React.createElement("div", { className: "truncate text-xs text-slate-500" },
+                    [l.couleur, l.taille].filter(Boolean).join(" · ") || "sans déclinaison")),
+            React.createElement("div", { className: "shrink-0 text-right" },
+                React.createElement("div", { className: "font-semibold tabular-nums" }, l.prix != null ? eur(l.prix) : "prix ?"),
+                React.createElement("div", { className: "text-xs text-slate-400" }, l.n, " dispo")))))),
+        ligne && React.createElement(FeuilleVente, { ligne: ligne, org: org, close: () => setLigne(null),
+            onFait: (r) => { setLigne(null); onVendu(r); } })));
+}
+
+/* ------------------------------ ses ventes ------------------------------- */
+function EcranMesVentes({ data, org, moi }) {
+    const [ops, setOps] = useState(null);
+    useEffect(() => {
+        let vivant = true;
+        (async () => {
+            const { data: r } = await sb.from("operations")
+                .select("id, type, charge, resultat, cree_le, auteur")
+                .eq("organisation_id", org).eq("type", "vente")
+                .order("cree_le", { ascending: false }).limit(200);
+            if (vivant)
+                setOps((r || []).filter((o) => o.auteur === moi));
+        })();
+        return () => { vivant = false; };
+    }, [org, moi]);
+
+    if (ops === null)
+        return React.createElement("p", { className: "py-12 text-center text-sm text-slate-400" }, "Chargement…");
+    if (!ops.length)
+        return React.createElement("p", { className: "py-12 text-center text-sm text-slate-400" }, "Tu n'as pas encore enregistré de vente.");
+
+    const jour = (t) => new Date(t).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+    const heure = (t) => new Date(t).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    const jours = [...new Set(ops.map((o) => jour(o.cree_le)))];
+    const total = ops.reduce((s, o) => s + (+(o.resultat && o.resultat.montant) || 0), 0);
+
+    return (React.createElement("div", { className: "space-y-4 px-4" },
+        React.createElement("div", { className: "rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" },
+            React.createElement("div", { className: "text-xs font-medium", style: { color: "var(--muet-fort)" } }, "Total de mes ventes"),
+            React.createElement("div", { className: "mt-1.5 text-2xl font-semibold tabular-nums tracking-tight" }, eur(total)),
+            React.createElement("div", { className: "text-xs text-slate-400" }, ops.length, " vente", ops.length > 1 ? "s" : "")),
+        jours.map((j) => (React.createElement("div", { key: j },
+            React.createElement("div", { className: "mb-1.5 px-1 text-xs font-medium text-slate-500" }, j),
+            React.createElement("div", { className: "divide-y divide-slate-100 rounded-2xl bg-white shadow-sm ring-1 ring-slate-200" },
+                ops.filter((o) => jour(o.cree_le) === j).map((o) => {
+                    const c = o.charge || {};
+                    const p = data.produits.find((x) => x.id === c.produit);
+                    return (React.createElement("div", { key: o.id, className: "flex items-center gap-3 p-4" },
+                        React.createElement(Vignette, { nom: (p && p.nom) || "", photo: p && p.photo, taille: 40 }),
+                        React.createElement("div", { className: "min-w-0 flex-1" },
+                            React.createElement("div", { className: "truncate font-medium" },
+                                (p && p.nom) || "Produit", " × ", c.quantite),
+                            React.createElement("div", { className: "truncate text-xs text-slate-500" },
+                                [heure(o.cree_le), c.canal, c.acheteur].filter(Boolean).join(" · "))),
+                        React.createElement("div", { className: "shrink-0 font-semibold tabular-nums" },
+                            eur(+(o.resultat && o.resultat.montant) || 0))));
+                }))))) ));
+}
+
+/* ------------------------------- son stock -------------------------------- */
+function EcranStockVendeur({ data }) {
+    const lignes = stockVendeur(data);
+    const total = lignes.reduce((s, l) => s + l.n, 0);
+    if (!lignes.length)
+        return React.createElement("p", { className: "py-12 text-center text-sm text-slate-400" }, "Aucun article en stock.");
+    return (React.createElement("div", { className: "space-y-3 px-4" },
+        React.createElement("p", { className: "px-1 text-xs text-slate-500" }, total, " article", total > 1 ? "s" : "", " disponible", total > 1 ? "s" : ""),
+        React.createElement("div", { className: "divide-y divide-slate-100 rounded-2xl bg-white shadow-sm ring-1 ring-slate-200" }, lignes.map((l) => (React.createElement("div", { key: l.cle, className: "flex items-center gap-3 p-4" },
+            React.createElement(Vignette, { nom: l.nom, photo: l.photo }),
+            React.createElement("div", { className: "min-w-0 flex-1" },
+                React.createElement("div", { className: "truncate font-medium" }, l.nom),
+                React.createElement("div", { className: "truncate text-xs text-slate-500" },
+                    [l.couleur, l.taille].filter(Boolean).join(" · ") || "sans déclinaison")),
+            React.createElement("div", { className: "shrink-0 text-right" },
+                React.createElement("div", { className: "font-semibold tabular-nums" }, l.n),
+                React.createElement("div", { className: "text-xs text-slate-400" }, l.prix != null ? eur(l.prix) : "prix ?")))))) ));
+}
+
+/* ------------------------------- la coquille ------------------------------ */
+function AppVendeur({ data, org, moi, recharger, deconnexion }) {
+    const [tab, setTab] = useState("vendre");
+    const [toast, setToast] = useState(null);
+    const onVendu = (r) => {
+        setToast("Vente enregistrée · " + eur(+(r && r.montant) || 0));
+        recharger(org);
+        setTimeout(() => setToast(null), 2600);
+    };
+    const onglets = [
+        ["vendre", "Vendre", Euro],
+        ["ventes", "Mes ventes", Check],
+        ["stock", "Stock", Package],
+    ];
+    return (React.createElement("div", { className: "min-h-screen bg-slate-100 text-slate-900 antialiased",
+        style: { paddingBottom: "calc(6rem + env(safe-area-inset-bottom))" } },
+        React.createElement("div", { className: "mx-auto max-w-2xl" },
+            React.createElement("div", { className: "flex items-center justify-between gap-2 px-4 pb-4",
+                style: { paddingTop: "max(1.5rem, calc(env(safe-area-inset-top) + 0.75rem))" } },
+                React.createElement(Salutation, null),
+                React.createElement("button", { onClick: deconnexion, "aria-label": "Se déconnecter",
+                    className: "flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white ring-1 ring-slate-200 active:bg-slate-50" },
+                    React.createElement(Cadenas, { className: "h-4 w-4 text-slate-500" }))),
+            tab === "vendre" && React.createElement(EcranVendre, { data: data, org: org, onVendu: onVendu }),
+            tab === "ventes" && React.createElement(EcranMesVentes, { data: data, org: org, moi: moi }),
+            tab === "stock" && React.createElement(EcranStockVendeur, { data: data })),
+        toast && React.createElement("div", { className: "fixed left-0 right-0 z-40 mx-auto max-w-sm px-4",
+            style: { bottom: "calc(6rem + env(safe-area-inset-bottom))" } },
+            React.createElement("div", { className: "rounded-xl bg-slate-900 px-4 py-3 text-center text-sm text-white shadow-lg" }, toast)),
+        React.createElement("nav", { className: "fixed left-0 right-0 bottom-0 z-30 border-t border-slate-200 bg-white",
+            style: { paddingBottom: "env(safe-area-inset-bottom)" } },
+            React.createElement("div", { className: "mx-auto flex max-w-2xl" }, onglets.map(([cle, lib, Icone]) => {
+                const actif = tab === cle;
+                return (React.createElement("button", { key: cle, onClick: () => setTab(cle),
+                    className: "flex flex-1 flex-col items-center gap-1 py-2.5 text-xs font-medium",
+                    style: { color: actif ? accentUI() : "var(--muet,#94A3B8)" } },
+                    React.createElement(Icone, { className: "h-5 w-5" }),
+                    lib));
+            })))));
 }
 /* ------------------------- marque et catalogue ----------------------------
    Un seul écran sert deux usages : l'assistant de premier démarrage

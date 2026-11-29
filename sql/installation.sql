@@ -587,8 +587,10 @@ create index if not exists idx_operations_org on operations (organisation_id, cr
 alter table operations enable row level security;
 
 drop policy if exists operations_lecture on operations;
+-- Un vendeur ne lit que ses propres opérations : laisser passer celles
+-- des autres lui donnerait les performances de toute l'équipe.
 create policy operations_lecture on operations for select
-  using (est_membre(organisation_id));
+  using (voit_les_couts(organisation_id) or auteur = auth.uid());
 --  Aucune politique d'écriture : seules les fonctions ci-dessous écrivent ici,
 --  et elles s'exécutent avec les droits de leur définisseur.
 

@@ -162,5 +162,21 @@ select essai('elle voit les cinq articles par la vue',
              (select count(*) from articles_vendeur) = 5);
 reset role;
 
+-- ------------------- elle ne lit que ses propres opérations
+set role cli;
+select essai('elle voit sa propre vente',
+             (select count(*) from operations where auteur = '44444444-4444-4444-4444-444444444444') = 1);
+select essai('elle ne voit pas l''annulation faite par le patron',
+             (select count(*) from operations where type = 'annulation') = 0);
+select essai('elle ne voit qu''une opération en tout',
+             (select count(*) from operations) = 1);
+reset role;
+
+select set_config('test.uid', '11111111-1111-1111-1111-111111111111', false);
+set role cli;
+select essai('le patron voit les deux opérations',
+             (select count(*) from operations) = 2);
+reset role;
+
 drop function essai(text, boolean);
 select 'essais de vente terminés' as resultat;
