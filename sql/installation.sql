@@ -1165,6 +1165,550 @@ begin
   return deja;
 end $$;
 
+-- ---------------------------- 11 sexies. notifications et rapport
+--  Des notifications nées de faits réels — un écart à la clôture, un
+--  stock qui tombe au seuil, une vente annulée par quelqu'un d'autre —
+--  et un rapport du jour calculé en base, pour que l'écran de pilotage
+--  et le rapport du soir ne puissent pas donner deux chiffres
+--  différents.
+
+-- ---------------------------------------------------------- 1. la table
+create table if not exists notifications (
+  id              uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references organisations on delete cascade,
+
+  --  null = pour tous ceux qui voient les coûts (patron, administrateurs)
+  destinataire    uuid references profils on delete cascade,
+
+  type            text not null,     -- ecart_caisse | stock_faible | annulation | rapport
+  titre           text not null,
+  corps           text,
+  donnees         jsonb not null default '{}'::jsonb,
+
+  lu_le           timestamptz,
+  cree_le         timestamptz not null default now()
+);
+create index if not exists idx_notifications_org
+  on notifications (organisation_id, cree_le desc);
+create index if not exists idx_notifications_non_lues
+  on notifications (organisation_id, destinataire) where lu_le is null;
+
+alter table notifications enable row level security;
+
+drop policy if exists notifications_lecture on notifications;
+create policy notifications_lecture on notifications for select
+  using (est_membre(organisation_id)
+         and (destinataire = auth.uid()
+              or (destinataire is null and voit_les_couts(organisation_id))));
+
+--  Marquer comme lu est la seule écriture permise, et seulement sur ce
+--  qu'on a le droit de lire. Le reste passe par les fonctions.
+drop policy if exists notifications_marquage on notifications;
+create policy notifications_marquage on notifications for update
+  using (est_membre(organisation_id)
+         and (destinataire = auth.uid()
+              or (destinataire is null and voit_les_couts(organisation_id))))
+  with check (est_membre(organisation_id)
+         and (destinataire = auth.uid()
+              or (destinataire is null and voit_les_couts(organisation_id))));
+
+-- ------------------------------------------------- 2. poser une notification
+--  Dédoublonnée : la même chose, le même jour, pour le même destinataire,
+--  n'est posée qu'une fois. Sans cela, dix ventes d'affilée sur un
+--  produit en fin de stock produiraient dix alertes identiques.
+create or replace function notifier(
+    p_org         uuid,
+    p_destinataire uuid,
+    p_type        text,
+    p_titre       text,
+    p_corps       text default null,
+    p_donnees     jsonb default '{}'::jsonb,
+    p_cle         text default null)
+returns uuid language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare existante uuid; cle text;
+begin
+  cle := coalesce(p_cle, p_type || '|' || p_titre);
+
+  select n.id into existante from notifications n
+   where n.organisation_id = p_org
+     and n.destinataire is not distinct from p_destinataire
+     and n.type = p_type
+     and coalesce(n.donnees ->> 'cle', n.type || '|' || n.titre) = cle
+     and n.cree_le >= date_trunc('day', now())
+   limit 1;
+  if existante is not null then
+    return existante;
+  end if;
+
+  insert into notifications (organisation_id, destinataire, type, titre, corps, donnees)
+  values (p_org, p_destinataire, p_type, p_titre, p_corps,
+          coalesce(p_donnees, '{}'::jsonb) || jsonb_build_object('cle', cle))
+  returning id into existante;
+  return existante;
+end $$;
+
+-- ------------------------------------------------------ 3. marquer comme lu
+create or replace function marquer_lu(p_org uuid, p_notification uuid default null)
+returns integer language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare n integer;
+begin
+  if auth.uid() is null then raise exception 'Connexion requise'; end if;
+  if not est_membre(p_org) then raise exception 'Accès refusé'; end if;
+
+  update notifications
+     set lu_le = now()
+   where organisation_id = p_org
+     and lu_le is null
+     and (p_notification is null or id = p_notification)
+     and (destinataire = auth.uid()
+          or (destinataire is null and voit_les_couts(p_org)));
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+-- ------------------------------------------- 3 bis. écrire un montant
+--  to_char dépend de la locale du serveur : sur une base en « C » il
+--  rend « -5,000. », avec un séparateur anglais et un point qui traîne.
+--  On écrit donc les montants nous-mêmes, en séparant les milliers par
+--  une espace, sans décimales quand il n'y en a pas.
+--
+--  La devise n'est pas ajoutée ici : elle appartient aux réglages, et
+--  l'application la connaît. Le montant brut reste dans « donnees »
+--  pour qu'elle puisse réécrire la ligne à sa façon.
+create or replace function montant_texte(m numeric)
+returns text language sql immutable as $$
+  select case when m is null then ''
+              when m < 0 then '-' else '' end ||
+         replace(
+           regexp_replace(
+             case when m = trunc(m) then trunc(abs(m))::text
+                  else trim(to_char(abs(m), 'FM9999999990.00')) end,
+             '(\d)(?=(\d{3})+(\D|$))', '\1 ', 'g'),
+           '.', ',');   -- virgule décimale, comme dans l'interface
+$$;
+
+-- --------------------------------------- 4. un écart de caisse se signale
+--  Déclenché par la clôture elle-même, pas par l'interface : une caisse
+--  clôturée depuis n'importe où produit l'alerte.
+create or replace function signaler_ecart()
+returns trigger language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare nom text;
+begin
+  if new.cloturee_le is null or coalesce(new.ecart, 0) = 0 then
+    return new;
+  end if;
+  if old.cloturee_le is not null then
+    return new;   -- déjà clôturée, rien de neuf
+  end if;
+
+  select p.email into nom from profils p where p.id = new.ouverte_par;
+
+  perform notifier(
+    new.organisation_id, null, 'ecart_caisse',
+    case when new.ecart < 0 then 'Manque en caisse' else 'Excédent en caisse' end,
+    coalesce(split_part(nom, '@', 1), 'Une caisse') || ' a clôturé avec un écart de '
+      || montant_texte(new.ecart) || '.'
+      || coalesce(' « ' || new.commentaire || ' »', ''),
+    jsonb_build_object('caisse', new.id, 'ecart', new.ecart,
+                       'par', new.ouverte_par),
+    'ecart|' || new.id::text);
+  return new;
+end $$;
+
+drop trigger if exists trg_caisse_ecart on caisses;
+create trigger trg_caisse_ecart after update on caisses
+  for each row execute function signaler_ecart();
+
+-- ------------------------------------- 5. un stock qui tombe au seuil
+--  Le seuil vit dans les réglages de l'entreprise ; à défaut, 2.
+create or replace function seuil_stock_faible(p_org uuid)
+returns integer language sql stable
+set search_path = public, pg_temp as $$
+  select coalesce((select (valeurs ->> 'seuilStockFaible')::integer
+                     from reglages where organisation_id = p_org), 2);
+$$;
+
+create or replace function signaler_stock_faible()
+returns trigger language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare reste integer; seuil integer; nom text;
+begin
+  --  Seule une sortie de stock peut faire tomber sous le seuil.
+  if new.statut = 'stock' or old.statut <> 'stock' then
+    return new;
+  end if;
+
+  seuil := seuil_stock_faible(new.organisation_id);
+
+  select count(*) into reste from articles a
+   where a.organisation_id = new.organisation_id
+     and a.produit_id = new.produit_id
+     and a.statut = 'stock'
+     and a.supprime_le is null;
+
+  if reste > seuil then
+    return new;
+  end if;
+
+  select p.nom into nom from produits p where p.id = new.produit_id;
+
+  perform notifier(
+    new.organisation_id, null, 'stock_faible',
+    coalesce(nom, 'Un produit') || ' : ' || reste || ' en stock',
+    case when reste = 0 then 'Il n''en reste plus un seul.'
+         else 'Le seuil d''alerte est à ' || seuil || '.' end,
+    jsonb_build_object('produit', new.produit_id, 'reste', reste),
+    'stock|' || new.produit_id::text || '|' || reste::text);
+  return new;
+end $$;
+
+drop trigger if exists trg_stock_faible on articles;
+create trigger trg_stock_faible after update of statut on articles
+  for each row execute function signaler_stock_faible();
+
+-- --------------------------- 6. une vente annulée par quelqu'un d'autre
+--  La vendeuse doit l'apprendre : son chiffre du jour vient de changer.
+create or replace function signaler_annulation()
+returns trigger language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare auteur_vente uuid; montant numeric;
+begin
+  if new.type <> 'annulation' then
+    return new;
+  end if;
+
+  select o.auteur, (o.resultat ->> 'montant')::numeric
+    into auteur_vente, montant
+    from operations o
+   where o.id = (new.charge ->> 'vente')::uuid;
+
+  if auteur_vente is null or auteur_vente = new.auteur then
+    return new;   -- elle l'a annulée elle-même
+  end if;
+
+  perform notifier(
+    new.organisation_id, auteur_vente, 'annulation',
+    'Une de tes ventes a été annulée',
+    case when montant is null then null
+         else 'Vente de ' || montant_texte(montant) || ' annulée.' end,
+    jsonb_build_object('vente', new.charge ->> 'vente'),
+    'annul|' || (new.charge ->> 'vente'));
+  return new;
+end $$;
+
+drop trigger if exists trg_annulation on operations;
+create trigger trg_annulation after insert on operations
+  for each row execute function signaler_annulation();
+
+-- ------------------------------------------------- 7. le rapport du jour
+--  Calculé en base, à partir des ventes réellement enregistrées. Sert à
+--  l'écran de pilotage comme au rapport du soir, pour que les deux ne
+--  puissent pas donner deux chiffres différents.
+create or replace function rapport_jour(p_org uuid, p_jour date default current_date)
+returns jsonb language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare r jsonb;
+begin
+  if auth.uid() is not null and not est_membre(p_org) then
+    raise exception 'Accès refusé';
+  end if;
+
+  select jsonb_build_object(
+    'jour', p_jour,
+    'ventes', coalesce(v.n, 0),
+    'montant', coalesce(v.montant, 0),
+    'par_canal', coalesce(c.detail, '{}'::jsonb),
+    'caisses', coalesce(k.n, 0),
+    'ecart', coalesce(k.ecart, 0),
+    'stock_faible', coalesce(s.n, 0))
+  into r
+  from (select count(*) n, coalesce(sum(a.prix), 0) montant
+          from articles a
+         where a.organisation_id = p_org and a.statut = 'vendu'
+           and a.supprime_le is null and a.date_vente = p_jour) v
+  left join (select jsonb_object_agg(canal, montant) detail
+               from (select coalesce(a.canal, 'Non précisé') canal,
+                            coalesce(sum(a.prix), 0) montant
+                       from articles a
+                      where a.organisation_id = p_org and a.statut = 'vendu'
+                        and a.supprime_le is null and a.date_vente = p_jour
+                      group by 1) x) c on true
+  left join (select count(*) n, coalesce(sum(ca.ecart), 0) ecart
+               from caisses ca
+              where ca.organisation_id = p_org
+                and ca.cloturee_le::date = p_jour) k on true
+  left join (select count(*) n from (
+               select a.produit_id
+                 from articles a
+                where a.organisation_id = p_org and a.statut = 'stock'
+                  and a.supprime_le is null
+                group by a.produit_id
+               having count(*) <= seuil_stock_faible(p_org)) y) s on true;
+
+  return r;
+end $$;
+
+-- ------------------------------------------- 8. poser le rapport du soir
+--  Appelée sans utilisateur connecté par la planification : elle ne
+--  vérifie donc pas est_membre, mais n'écrit qu'une notification
+--  adressée à ceux qui voient les coûts.
+--
+--  Une journée sans vente ni clôture ne produit rien.
+create or replace function poser_rapports(p_jour date default current_date)
+returns integer language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare o record; r jsonb; n integer := 0;
+begin
+  for o in select id from organisations loop
+    r := rapport_jour(o.id, p_jour);
+    continue when (r ->> 'ventes')::integer = 0 and (r ->> 'caisses')::integer = 0;
+
+    perform notifier(
+      o.id, null, 'rapport',
+      'Rapport du ' || to_char(p_jour, 'DD/MM'),
+      (r ->> 'ventes') || ' vente(s) pour ' ||
+        montant_texte((r ->> 'montant')::numeric) ||
+        case when (r ->> 'caisses')::integer > 0
+             then ' · écart de caisse ' || montant_texte((r ->> 'ecart')::numeric)
+             else '' end ||
+        case when (r ->> 'stock_faible')::integer > 0
+             then ' · ' || (r ->> 'stock_faible') || ' produit(s) en stock faible'
+             else '' end,
+      r, 'rapport|' || p_jour::text);
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- --------------------------------- 9. la planification du soir (si possible)
+--  Comme pour la sauvegarde hebdomadaire : si pg_cron n'est pas
+--  disponible, l'installation reste valide et le rapport se demande à la
+--  main depuis l'application.
+do $$
+begin
+  create extension if not exists pg_cron;
+  perform cron.unschedule('rapport-quotidien')
+    where exists (select 1 from cron.job where jobname = 'rapport-quotidien');
+  perform cron.schedule('rapport-quotidien', '0 21 * * *',
+                        $job$select poser_rapports()$job$);
+exception when others then
+  raise notice 'pg_cron indisponible : rapport quotidien non planifié (%).', sqlerrm;
+end $$;
+
+-- --------------------------- 11 septies. les écritures rejouables
+--  L'arrivage, la réservation et sa libération reçoivent le même
+--  traitement que la vente : un identifiant d'opération fourni par le
+--  client, et la base qui rend le résultat conservé plutôt que de
+--  refaire le travail. C'est ce qui rendra la file hors connexion sûre.
+--
+--  L'ancien chemin d'écriture n'est pas retiré : ceci est une porte de
+--  plus, pas un remplacement.
+
+-- ------------------------------------------------- 1. entrer un arrivage
+--  Crée p_quantite exemplaires d'un même produit, en une opération.
+--  Rejouée, elle ne recrée rien : elle rend les identifiants déjà émis.
+create or replace function enregistrer_arrivage(
+    p_op          uuid,
+    p_org         uuid,
+    p_produit     uuid,
+    p_couleur     text,
+    p_taille      text,
+    p_quantite    integer,
+    p_cout        numeric default null,
+    p_frais_achat numeric default 0,
+    p_fournisseur text default null,
+    p_date_achat  date default null,
+    p_boutique    uuid default null,
+    p_statut      text default 'stock')
+returns jsonb language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare deja jsonb; ids uuid[]; cible uuid; st statut_article;
+begin
+  if auth.uid() is null then raise exception 'Connexion requise'; end if;
+  if not est_membre(p_org) then raise exception 'Accès refusé'; end if;
+  if p_op is null then raise exception 'Identifiant d''opération manquant'; end if;
+  if p_quantite is null or p_quantite < 1 then raise exception 'Quantité invalide'; end if;
+  if p_quantite > 500 then raise exception 'Arrivage trop grand : % exemplaires', p_quantite; end if;
+
+  --  Un vendeur ne décide pas des coûts d'achat : il ne les voit même pas.
+  if not voit_les_couts(p_org) then
+    raise exception 'Un vendeur ne peut pas enregistrer un arrivage.';
+  end if;
+
+  select o.resultat into deja from operations o where o.id = p_op;
+  if found then return deja; end if;
+
+  if not exists (select 1 from produits
+                  where id = p_produit and organisation_id = p_org
+                    and supprime_le is null) then
+    raise exception 'Produit inconnu.';
+  end if;
+
+  st := case when p_statut = 'commande' then 'commande'::statut_article
+             else 'stock'::statut_article end;
+  cible := coalesce(ma_boutique(p_org), p_boutique);
+
+  --  « returning into » ne garderait que la dernière ligne : on passe
+  --  par une expression commune pour récupérer les identifiants émis.
+  with nouveaux as (
+    insert into articles (organisation_id, produit_id, couleur, taille, statut,
+                          cout, frais_achat, fournisseur, date_achat,
+                          boutique_id, cree_par)
+    select p_org, p_produit, nullif(p_couleur, ''), nullif(p_taille, ''), st,
+           p_cout, coalesce(p_frais_achat, 0),
+           nullif(trim(coalesce(p_fournisseur, '')), ''),
+           coalesce(p_date_achat, current_date),
+           cible, auth.uid()
+      from generate_series(1, p_quantite)
+    returning id)
+  select array_agg(id) into ids from nouveaux;
+
+  deja := jsonb_build_object('articles', to_jsonb(ids), 'quantite', p_quantite,
+                             'boutique', cible, 'statut', st);
+
+  insert into operations (id, organisation_id, type, charge, resultat, auteur)
+  values (p_op, p_org, 'arrivage',
+          jsonb_build_object('produit', p_produit, 'couleur', p_couleur,
+                             'taille', p_taille, 'quantite', p_quantite,
+                             'cout', p_cout, 'fournisseur', p_fournisseur,
+                             'boutique', cible),
+          deja, auth.uid());
+
+  return deja;
+end $$;
+
+-- -------------------------------------------------- 2. poser une réservation
+--  Même mécanique que la vente : on prend les plus anciens exemplaires
+--  disponibles, avec « skip locked » pour que deux téléphones qui
+--  réservent en même temps ne se disputent pas les mêmes lignes.
+create or replace function enregistrer_reservation(
+    p_op         uuid,
+    p_org        uuid,
+    p_produit    uuid,
+    p_couleur    text,
+    p_taille     text,
+    p_quantite   integer,
+    p_reference  text,
+    p_acheteur   text default null,
+    p_boutique   uuid default null)
+returns jsonb language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare deja jsonb; ids uuid[]; n integer; cible uuid; ref text;
+begin
+  if auth.uid() is null then raise exception 'Connexion requise'; end if;
+  if not est_membre(p_org) then raise exception 'Accès refusé'; end if;
+  if p_op is null then raise exception 'Identifiant d''opération manquant'; end if;
+  if p_quantite is null or p_quantite < 1 then raise exception 'Quantité invalide'; end if;
+
+  ref := nullif(trim(coalesce(p_reference, '')), '');
+  if ref is null then raise exception 'Référence de réservation manquante'; end if;
+
+  select o.resultat into deja from operations o where o.id = p_op;
+  if found then return deja; end if;
+
+  cible := coalesce(ma_boutique(p_org), p_boutique);
+
+  select array_agg(x.id) into ids from (
+    select a.id from articles a
+     where a.organisation_id = p_org
+       and a.produit_id = p_produit
+       and a.statut = 'stock'
+       and a.supprime_le is null
+       and coalesce(a.couleur, '') = coalesce(p_couleur, '')
+       and coalesce(a.taille, '')  = coalesce(p_taille, '')
+       and (cible is null or a.boutique_id is not distinct from cible)
+     order by a.date_achat nulls last, a.cree_le
+     limit p_quantite
+     for update skip locked
+  ) x;
+
+  n := coalesce(array_length(ids, 1), 0);
+  if n < p_quantite then
+    raise exception 'Stock insuffisant : % disponible(s) pour % demandé(s)', n, p_quantite;
+  end if;
+
+  update articles
+     set statut = 'reserve', reservation_id = ref,
+         date_reservation = current_date,
+         acheteur = coalesce(nullif(trim(coalesce(p_acheteur, '')), ''), acheteur)
+   where id = any(ids);
+
+  deja := jsonb_build_object('articles', to_jsonb(ids), 'quantite', n,
+                             'reference', ref, 'boutique', cible);
+
+  insert into operations (id, organisation_id, type, charge, resultat, auteur)
+  values (p_op, p_org, 'reservation',
+          jsonb_build_object('produit', p_produit, 'couleur', p_couleur,
+                             'taille', p_taille, 'quantite', p_quantite,
+                             'reference', ref, 'acheteur', p_acheteur,
+                             'boutique', cible),
+          deja, auth.uid());
+
+  return deja;
+end $$;
+
+-- ----------------------------------------------- 3. libérer une réservation
+--  Remet en stock les exemplaires d'une référence. Ne touche jamais un
+--  article déjà vendu : une réservation libérée après la vente ne doit
+--  pas ressusciter du stock qui n'existe plus.
+create or replace function liberer_reservation(
+    p_op        uuid,
+    p_org       uuid,
+    p_reference text)
+returns jsonb language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare deja jsonb; ids uuid[]; ref text;
+begin
+  if auth.uid() is null then raise exception 'Connexion requise'; end if;
+  if not est_membre(p_org) then raise exception 'Accès refusé'; end if;
+  if p_op is null then raise exception 'Identifiant d''opération manquant'; end if;
+
+  ref := nullif(trim(coalesce(p_reference, '')), '');
+  if ref is null then raise exception 'Référence de réservation manquante'; end if;
+
+  select o.resultat into deja from operations o where o.id = p_op;
+  if found then return deja; end if;
+
+  select array_agg(a.id) into ids from articles a
+   where a.organisation_id = p_org
+     and a.reservation_id = ref
+     and a.statut = 'reserve'
+     and a.supprime_le is null
+     and dans_ma_boutique(a.organisation_id, a.boutique_id);
+
+  update articles
+     set statut = 'stock', reservation_id = null, date_reservation = null
+   where id = any(coalesce(ids, '{}'::uuid[]));
+
+  deja := jsonb_build_object('articles', to_jsonb(coalesce(ids, '{}'::uuid[])),
+                             'quantite', coalesce(array_length(ids, 1), 0),
+                             'reference', ref);
+
+  insert into operations (id, organisation_id, type, charge, resultat, auteur)
+  values (p_op, p_org, 'liberation',
+          jsonb_build_object('reference', ref), deja, auth.uid());
+
+  return deja;
+end $$;
+
+-- ------------------------------- 4. savoir ce que la base a déjà reçu
+--  Au retour du réseau, le téléphone demande lesquelles de ses
+--  opérations en attente sont déjà passées. Plus sûr que de les rejouer
+--  toutes en espérant que l'idempotence tienne : elle tient, mais
+--  autant ne pas refaire le voyage.
+create or replace function operations_connues(p_org uuid, p_ids uuid[])
+returns uuid[] language sql stable security definer
+set search_path = public, pg_temp as $$
+  select coalesce(array_agg(o.id), '{}'::uuid[])
+    from operations o
+   where o.organisation_id = p_org
+     and est_membre(p_org)
+     and o.id = any(coalesce(p_ids, '{}'::uuid[]));
+$$;
+
 -- ------------------------------------------------------- 12. temps réel
 do $$ begin alter publication supabase_realtime add table articles;
 exception when duplicate_object then null; end $$;
@@ -1196,7 +1740,8 @@ select 'installation terminée' as resultat,
          where table_schema = 'public'
            and table_name in ('instance','organisations','profils','membres','invitations',
                               'produits','articles','reglages','journal','sauvegardes',
-                              'operations','boutiques','caisses')) as tables_attendues_13,
+                              'operations','boutiques','caisses',
+                              'notifications')) as tables_attendues_14,
        (select count(*) from pg_proc where pronamespace = 'public'::regnamespace
          and proname in ('est_membre','est_admin','est_proprietaire','creer_organisation',
                          'rejoindre_par_invitation','retirer_membre','changer_role',
@@ -1206,6 +1751,11 @@ select 'installation terminée' as resultat,
                          'ma_boutique','dans_ma_boutique','affecter_boutique',
                          'ranger_stock_sans_boutique',
                          'caisse_ouverte','ouvrir_caisse','theorique_caisse',
-                         'cloturer_caisse')) as fonctions_attendues_23,
+                         'cloturer_caisse',
+                         'notifier','marquer_lu','montant_texte','seuil_stock_faible',
+                         'rapport_jour','poser_rapports',
+                         'enregistrer_arrivage','enregistrer_reservation',
+                         'liberer_reservation','operations_connues'))
+         as fonctions_attendues_33,
        (select count(*) from pg_views where viewname in ('articles_vendeur','produits_vendeur')) as vues_vendeur_2,
        (select count(*) from pg_policies where schemaname = 'public') as politiques;
