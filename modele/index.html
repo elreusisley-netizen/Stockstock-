@@ -5867,6 +5867,97 @@ function ChoixApparence() {
             v === "systeme" ? "Suit le réglage de ton téléphone."
                             : "Ce choix ne vaut que sur cet appareil.")));
 }
+
+/* ============================== MON COMPTE =============================
+   Changer son mot de passe soi-même.
+
+   Nécessaire depuis que l'entrée se fait par mot de passe : sans cet
+   écran, une vendeuse à qui on a dicté un mot de passe ne peut pas le
+   remplacer, et son patron le connaît pour toujours.
+
+   La réinitialisation par email n'est volontairement pas proposée :
+   elle enverrait un lien, et c'est précisément ce qui ne fonctionne pas
+   ici. Qui oublie son mot de passe le fait reposer par un
+   administrateur.
+   ========================================================================= */
+function MonCompte({ session }) {
+    const [ouvert, setOuvert] = useState(false);
+    const [mdp, setMdp] = useState("");
+    const [bis, setBis] = useState("");
+    const [etat, setEtat] = useState("saisie");   // saisie | envoi | fait
+    const [msg, setMsg] = useState("");
+
+    const email = (session && session.user && session.user.email) || "";
+    const court = mdp.length > 0 && mdp.length < 8;
+    const different = bis.length > 0 && mdp !== bis;
+    const pret = mdp.length >= 8 && mdp === bis;
+
+    const changer = async () => {
+        if (!pret) return;
+        setEtat("envoi");
+        setMsg("");
+        const { error } = await sb.auth.updateUser({ password: mdp });
+        if (error) {
+            setEtat("saisie");
+            setMsg("Supabase répond : « " + (error.message || "erreur inconnue")
+                + " » (code " + (error.status || "?") + ").");
+            return;
+        }
+        setEtat("fait");
+        setMdp(""); setBis("");
+        setTimeout(() => { setEtat("saisie"); setOuvert(false); }, 2200);
+    };
+
+    const champ = "w-full rounded-xl bg-slate-100 px-3.5 py-3 text-base ring-1 ring-slate-200 "
+        + "placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600";
+
+    return (React.createElement(React.Fragment, null,
+        React.createElement(Action, { onClick: () => setOuvert(true),
+            icone: React.createElement(Cadenas, { className: "h-4 w-4" }) },
+            "Mon mot de passe"),
+
+        ouvert && React.createElement(Sheet, { titre: "Mon mot de passe",
+            close: () => { setOuvert(false); setMdp(""); setBis(""); setMsg(""); } },
+            React.createElement("p", { className: "mb-4 text-sm leading-relaxed text-slate-500" },
+                "Connecté avec ", React.createElement("b", { className: "text-slate-700" }, email),
+                ". Le nouveau mot de passe remplace l'ancien immédiatement, "
+                + "sur tous tes appareils."),
+
+            etat === "fait"
+                ? React.createElement("p", { className: "rounded-lg px-3 py-2.5 text-sm font-medium",
+                    style: { backgroundColor: "var(--surface-2)", color: "var(--gain)" } },
+                    "Mot de passe changé.")
+                : React.createElement(React.Fragment, null,
+                    React.createElement("label", { className: "mb-1.5 block text-xs font-medium text-slate-500" },
+                        "Nouveau mot de passe"),
+                    React.createElement("input", { value: mdp, onChange: (e) => setMdp(e.target.value),
+                        type: "password", autoComplete: "new-password", autoCapitalize: "none",
+                        placeholder: "au moins 8 caractères", className: champ + " mb-3" }),
+
+                    React.createElement("label", { className: "mb-1.5 block text-xs font-medium text-slate-500" },
+                        "Le même, pour être sûr"),
+                    React.createElement("input", { value: bis, onChange: (e) => setBis(e.target.value),
+                        type: "password", autoComplete: "new-password", autoCapitalize: "none",
+                        onKeyDown: (e) => { if (e.key === "Enter") changer(); },
+                        placeholder: "retape-le", className: champ + " mb-1" }),
+
+                    (court || different) && React.createElement("p", { className: "mb-2 text-xs",
+                        style: { color: "var(--alerte)" } },
+                        court ? "Huit caractères au minimum." : "Les deux ne sont pas identiques."),
+
+                    React.createElement("button", { onClick: changer,
+                        disabled: !pret || etat === "envoi",
+                        className: "mt-2 w-full rounded-xl px-4 py-3 text-base font-medium",
+                        style: { backgroundColor: accent(), color: "var(--sur-accent,#FFFFFF)",
+                                 opacity: (!pret || etat === "envoi") ? 0.5 : 1 } },
+                        etat === "envoi" ? "Un instant…" : "Changer mon mot de passe"),
+
+                    msg && React.createElement("p", { className: "mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm leading-relaxed text-red-800" }, msg),
+
+                    React.createElement("p", { className: "mt-4 text-xs leading-relaxed text-slate-400" },
+                        "Mot de passe oublié ? Il n'y a pas de réinitialisation par email ici : "
+                        + "demande à un administrateur de t'en reposer un.")))));
+}
 /* ------------------------- marque et catalogue ----------------------------
    Un seul écran sert deux usages : l'assistant de premier démarrage
    (plein écran, pas de croix) et la modification depuis les réglages
@@ -6166,6 +6257,8 @@ function Reglages({ data, save, org, session, role, rafraichir }) {
         role === "admin" && React.createElement(Action, { onClick: () => setEcran("boutiques"), icone: React.createElement(Package, { className: "h-4 w-4" }) },
             (data.boutiques && data.boutiques.length) ? `Mes boutiques (${data.boutiques.length})` : "Mes boutiques"),
         role === "admin" && React.createElement(Action, { onClick: () => setEcran("caisses"), icone: React.createElement(Euro, { className: "h-4 w-4" }) }, "Caisses et \u00E9carts"),
+        React.createElement(Section, { titre: "MON COMPTE" }),
+        React.createElement(MonCompte, { session: session }),
         React.createElement(Section, { titre: "PERSONNALISATION" }),
         React.createElement(ChoixApparence, null),
         CFG.demanderConfig && role === "admin" && React.createElement(Action, { onClick: () => setEcran("enseigne"), icone: React.createElement(Settings2, { className: "h-4 w-4" }) }, "Marque et catalogue"),

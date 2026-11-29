@@ -1,51 +1,74 @@
 -- =====================================================================
---  Poser un mot de passe sur un compte existant
+--  Poser un mot de passe sur un ou plusieurs comptes existants
 --
 --  À exécuter dans l'éditeur SQL de Supabase, par le propriétaire du
---  projet. Ce n'est pas une migration : rien n'est ajouté au schéma,
---  on ne fait que renseigner le mot de passe d'un compte déjà créé.
+--  projet. Ce n'est pas une migration : rien n'est ajouté au schéma.
 --
---  Pourquoi c'est nécessaire. Les comptes nés du lien magique n'ont
---  jamais eu de mot de passe. « Mot de passe oublié » passerait par un
---  email, et c'est précisément ce qui ne fonctionne pas. Le
---  propriétaire du projet peut donc le poser lui-même, une fois.
+--  Quand s'en servir. Les comptes nés du lien magique n'ont jamais eu
+--  de mot de passe : « Créer mon accès » répond alors « Cette adresse a
+--  déjà un accès », et « Se connecter » refuse faute de mot de passe.
+--  Ce script débloque ces comptes-là.
 --
---  Ensuite, chacun pourra le changer depuis l'application.
+--  Pour quelqu'un qui n'a jamais ouvert l'application, rien à faire
+--  ici : il crée son accès lui-même depuis l'écran de connexion.
 --
---  REMPLACE les deux valeurs ci-dessous avant d'exécuter.
+--  Chacun pourra ensuite changer son mot de passe depuis l'application,
+--  dans Réglages → Mon compte.
 -- =====================================================================
 
 do $$
 declare
-  v_email text := 'ilantgv33@gmail.com';      -- <<< ton adresse
-  v_mdp   text := 'A-CHOISIR';                -- <<< au moins 8 caractères
-  v_id    uuid;
+  --  Une ligne par personne : (adresse, mot de passe).
+  --  Ajoute, retire, modifie à volonté.
+  v_comptes text[][] := array[
+    ['vanessabasosila@gmail.com', 'A-CHOISIR'],
+    ['une.autre@exemple.com',     'A-CHOISIR']
+  ];
+  v_mail text; v_mdp text; v_id uuid; v_faits integer := 0; i integer;
 begin
-  if v_mdp = 'A-CHOISIR' or length(v_mdp) < 8 then
-    raise exception 'Choisis un vrai mot de passe de 8 caractères au moins.';
-  end if;
+  for i in 1 .. array_length(v_comptes, 1) loop
+    v_mail := lower(trim(v_comptes[i][1]));
+    v_mdp  := v_comptes[i][2];
 
-  select id into v_id from auth.users where lower(email) = lower(v_email);
-  if v_id is null then
-    raise exception 'Aucun compte avec l''adresse %. Vérifie l''orthographe.', v_email;
-  end if;
+    --  On passe en silence les lignes d'exemple laissées en place.
+    if v_mdp = 'A-CHOISIR' then
+      raise notice 'ignoré : % (mot de passe non choisi)', v_mail;
+      continue;
+    end if;
+    if length(v_mdp) < 8 then
+      raise exception 'Mot de passe trop court pour % : 8 caractères au moins.', v_mail;
+    end if;
 
-  update auth.users
-     set encrypted_password = extensions.crypt(v_mdp, extensions.gen_salt('bf')),
-         --  Un compte né d'un lien magique peut n'avoir jamais été
-         --  « confirmé » : sans cela, la connexion par mot de passe est
-         --  refusée.
-         email_confirmed_at = coalesce(email_confirmed_at, now()),
-         updated_at = now()
-   where id = v_id;
+    select id into v_id from auth.users where lower(email) = v_mail;
+    if v_id is null then
+      raise notice 'ignoré : aucun compte pour % — cette personne doit '
+                   'créer son accès depuis l''application.', v_mail;
+      continue;
+    end if;
 
-  raise notice 'Mot de passe posé pour % (compte %).', v_email, v_id;
+    update auth.users
+       set encrypted_password = extensions.crypt(v_mdp, extensions.gen_salt('bf')),
+           --  Un compte né d'un lien magique peut n'avoir jamais été
+           --  confirmé : sans cela, la connexion par mot de passe est
+           --  refusée.
+           email_confirmed_at = coalesce(email_confirmed_at, now()),
+           updated_at = now()
+     where id = v_id;
+
+    v_faits := v_faits + 1;
+    raise notice 'mot de passe posé pour %', v_mail;
+  end loop;
+
+  raise notice '% compte(s) traité(s).', v_faits;
 end $$;
 
 -- ------------------------------------------------------------ contrôle
-select 'mot de passe posé' as resultat,
-       email,
-       (encrypted_password is not null and encrypted_password <> '') as a_un_mot_de_passe,
-       (email_confirmed_at is not null) as confirme
-  from auth.users
- where lower(email) = lower('ilantgv33@gmail.com');   -- <<< la même adresse
+--  Qui a un mot de passe, qui n'en a pas, pour toute l'équipe.
+select u.email,
+       (u.encrypted_password is not null and u.encrypted_password <> '') as a_un_mot_de_passe,
+       (u.email_confirmed_at is not null) as confirme,
+       m.role
+  from auth.users u
+  left join profils p on p.id = u.id
+  left join membres m on m.profil_id = p.id
+ order by u.created_at;
