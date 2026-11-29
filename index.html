@@ -850,6 +850,7 @@ function App() {
         (async () => {
             try {
                 // 0. le profil doit exister : les membres y font référence
+                sb.rpc("noter_connexion");   // sans attendre : simple horodatage
                 await sb.from("profils").upsert({
                     id: session.user.id, email: session.user.email,
                     nom: (session.user.email || "").split("@")[0],
@@ -3479,6 +3480,18 @@ function GererAcces({ membre, org, close, termine }) {
         }
         termine();
     };
+    const basculerActif = async () => {
+        setOccupe(true);
+        setMsg("");
+        const { error } = await sb.rpc("definir_actif", {
+            p_org: org, p_profil: membre.profil_id, p_actif: !membre.actif });
+        setOccupe(false);
+        if (error) {
+            setMsg(error.message);
+            return;
+        }
+        termine();
+    };
     const retirer = async () => {
         setOccupe(true);
         setMsg("");
@@ -3513,7 +3526,12 @@ function GererAcces({ membre, org, close, termine }) {
                     React.createElement("span", { className: "block text-sm font-medium" },
                         "Administrateur ",
                         membre.role === "admin" && "· actuel"),
-                    React.createElement("span", { className: "block text-xs text-slate-400" }, "Tout ce qui pr\u00E9c\u00E8de, plus la suppression et la gestion des acc\u00E8s."))),
+                    React.createElement("span", { className: "block text-xs text-slate-400" }, "Tout ce qui pr\u00E9c\u00E8de, plus la suppression et la gestion des acc\u00E8s.")),
+                React.createElement("button", { onClick: () => changer("vendeur"), disabled: occupe, className: "w-full rounded-xl bg-white p-4 text-left ring-1 ring-slate-200 active:bg-slate-50" },
+                    React.createElement("span", { className: "block text-sm font-medium" },
+                        "Vendeur ",
+                        membre.role === "vendeur" && "· actuel"),
+                    React.createElement("span", { className: "block text-xs text-slate-400" }, "Vend et consulte son stock. Ne voit ni les prix d'achat, ni les marges."))),
             msg && React.createElement("p", { className: "mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" }, msg),
             React.createElement(Secondaire, { onClick: () => setVue("menu"), className: "mt-4 w-full" }, "Retour")));
     return (React.createElement(Sheet, { titre: "G\u00E9rer l'acc\u00E8s", close: close },
@@ -3522,6 +3540,8 @@ function GererAcces({ membre, org, close, termine }) {
             React.createElement("div", { className: "text-xs text-slate-400" }, membre.role)),
         React.createElement("div", { className: "space-y-2 pb-2" },
             React.createElement(Action, { onClick: () => setVue("role"), icone: React.createElement(Settings2, { className: "h-4 w-4" }) }, "Modifier le r\u00F4le"),
+            React.createElement(Action, { onClick: basculerActif, icone: React.createElement(Cadenas, { className: "h-4 w-4" }) },
+                membre.actif === false ? "R\u00E9activer le compte" : "D\u00E9sactiver le compte"),
             React.createElement(Action, { onClick: () => setVue("retrait"), icone: React.createElement(Trash2, { className: "h-4 w-4" }), danger: true }, "Retirer l'acc\u00E8s"),
             React.createElement(Secondaire, { onClick: close, className: "w-full" }, "Annuler"))));
 }
@@ -4271,6 +4291,123 @@ function AppVendeur({ data, org, moi, recharger, deconnexion }) {
                     lib));
             })))));
 }
+/* ============================== MON ÉQUIPE ===============================
+   Liste des collaborateurs, leur rôle, leur état et leur dernière
+   connexion. Inviter en choisissant le rôle ; désactiver un compte sans
+   le supprimer.
+
+   Désactiver n'est pas un affichage : la base cesse de considérer la
+   personne comme membre, donc toutes les politiques se referment sur
+   elle. Ses données restent en place.
+   ========================================================================= */
+const ROLES = [
+    ["admin", "Administrateur", "Toute la gestion, sauf les actes liés à la propriété de l'entreprise."],
+    ["membre", "Collaborateur", "Même visibilité qu'un administrateur, sans la gestion des accès."],
+    ["vendeur", "Vendeur", "Vend et consulte son stock. Ne voit ni les prix d'achat, ni les marges."],
+];
+const libelleRole = (r) => {
+    const t = ROLES.find((x) => x[0] === r);
+    return t ? t[1] : r;
+};
+
+function depuisQuand(iso) {
+    if (!iso)
+        return "jamais connecté";
+    const d = new Date(iso), min = Math.round((Date.now() - d) / 60000);
+    if (min < 2)
+        return "à l'instant";
+    if (min < 60)
+        return "il y a " + min + " min";
+    if (min < 48 * 60)
+        return "il y a " + Math.round(min / 60) + " h";
+    return "le " + d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+}
+
+function Equipe({ org, session, role }) {
+    const [membres, setMembres] = useState([]);
+    const [proprietaire, setProprietaire] = useState(null);
+    const [gere, setGere] = useState(null);
+    const [email, setEmail] = useState("");
+    const [roleInvite, setRoleInvite] = useState("membre");
+    const [msg, setMsg] = useState("");
+    const [occupe, setOccupe] = useState(false);
+
+    const charger = async () => {
+        const [{ data: m }, { data: o }] = await Promise.all([
+            sb.from("membres")
+                .select("profil_id, role, actif, profils(email, nom, derniere_connexion)")
+                .eq("organisation_id", org),
+            sb.from("organisations").select("proprietaire").eq("id", org).maybeSingle(),
+        ]);
+        setMembres(m || []);
+        setProprietaire(o ? o.proprietaire : null);
+    };
+    useEffect(() => { charger(); }, [org]);
+
+    const inviter = async () => {
+        const adresse = email.trim().toLowerCase();
+        if (!adresse)
+            return;
+        setOccupe(true);
+        setMsg("");
+        const { error } = await sb.rpc("inviter", { p_org: org, p_email: adresse, p_role: roleInvite });
+        if (error) {
+            setMsg(error.message);
+            setOccupe(false);
+            return;
+        }
+        // Le code de connexion part par le même canal que pour tout le monde.
+        const { error: e2 } = await sb.auth.signInWithOtp({
+            email: adresse, options: { emailRedirectTo: window.location.href.split("#")[0] },
+        });
+        setMsg(e2 ? e2.message
+            : `Invitation envoyée à ${adresse} comme ${libelleRole(roleInvite).toLowerCase()}. Valable 72 h, et seulement depuis cette adresse.`);
+        setEmail("");
+        setOccupe(false);
+        charger();
+    };
+
+    return (React.createElement(React.Fragment, null,
+        React.createElement("div", { className: "rounded-xl bg-white p-4 ring-1 ring-slate-200" },
+            React.createElement("div", { className: "mb-2 text-xs font-medium tracking-wide text-slate-400" }, "MON ÉQUIPE"),
+            React.createElement("div", { className: "mb-3 divide-y divide-slate-100" }, membres.map((m) => {
+                const p = m.profils || {};
+                const mail = p.email || "—";
+                const soi = m.profil_id === session.user.id;
+                const estProprio = proprietaire ? m.profil_id === proprietaire
+                    : (PROPRIETAIRE && mail.toLowerCase() === PROPRIETAIRE);
+                const gerable = role === "admin" && !soi && !estProprio;
+                return (React.createElement("div", { key: m.profil_id, className: "flex items-center gap-2 py-2.5" },
+                    React.createElement("span", { className: "min-w-0 flex-1" },
+                        React.createElement("span", { className: "flex items-center gap-2" },
+                            React.createElement("span", { className: "truncate text-sm text-slate-700" }, mail),
+                            !m.actif && React.createElement("span", { className: "shrink-0 rounded-full text-xs font-medium",
+                                style: { backgroundColor: "var(--alerte-fond,#FEF2F2)", color: "var(--alerte-texte,#991B1B)", padding: "2px 8px" } }, "désactivé")),
+                        React.createElement("span", { className: "block text-xs text-slate-400" },
+                            libelleRole(m.role),
+                            estProprio && " · propriétaire",
+                            soi && !estProprio && " · toi",
+                            " · ", depuisQuand(p.derniere_connexion))),
+                    gerable && (React.createElement("button", { onClick: () => setGere(m),
+                        className: "shrink-0 rounded-lg px-3 py-2.5 text-slate-400 active:bg-slate-100",
+                        "aria-label": "Gérer l'accès de " + mail }, "•••"))));
+            })),
+            role === "admin" ? (React.createElement(React.Fragment, null,
+                React.createElement("input", { value: email, onChange: (e) => setEmail(e.target.value),
+                    type: "email", inputMode: "email", autoCapitalize: "none",
+                    placeholder: "email du collaborateur", className: inputCls + " mb-2" }),
+                React.createElement("div", { className: "mb-2 flex flex-wrap gap-2" }, ROLES.map(([cle, lib]) => (React.createElement("button", { key: cle, onClick: () => setRoleInvite(cle),
+                    className: `rounded-full px-3 py-1.5 text-xs font-medium ${roleInvite === cle ? "text-white" : "bg-slate-100 text-slate-600"}`,
+                    style: roleInvite === cle ? { backgroundColor: accent() } : undefined }, lib)))),
+                React.createElement("p", { className: "mb-2 text-xs text-slate-400" },
+                    (ROLES.find((x) => x[0] === roleInvite) || [])[2]),
+                React.createElement(Primaire, { onClick: inviter, disabled: !email.trim() || occupe, className: "w-full" },
+                    occupe ? "Envoi…" : "Inviter")))
+                : (React.createElement("p", { className: "text-xs text-slate-400" }, "Seul un administrateur peut inviter ou retirer un collaborateur.")),
+            msg && React.createElement("p", { className: "mt-2 text-xs text-slate-500" }, msg)),
+        gere && React.createElement(GererAcces, { membre: gere, org: org, close: () => setGere(null),
+            termine: () => { setGere(null); charger(); } })));
+}
 /* ------------------------- marque et catalogue ----------------------------
    Un seul écran sert deux usages : l'assistant de premier démarrage
    (plein écran, pas de croix) et la modification depuis les réglages
@@ -4560,27 +4697,7 @@ function Reglages({ data, save, org, session, role, rafraichir }) {
             React.createElement("div", { className: "mt-3 flex items-center gap-1.5 border-t border-slate-100 pt-3 text-xs text-emerald-700" },
                 React.createElement(Check, { className: "h-3.5 w-3.5" }),
                 "Enregistr\u00E9 automatiquement, partag\u00E9 avec ton \u00E9quipe")),
-        React.createElement("div", { className: "rounded-xl bg-white p-4 ring-1 ring-slate-200" },
-            React.createElement("div", { className: "mb-2 text-xs font-medium tracking-wide text-slate-400" }, "\u00C9QUIPE"),
-            React.createElement("div", { className: "mb-3 divide-y divide-slate-100" }, membres.map((m) => {
-                var _a;
-                const mail = ((_a = m.profils) === null || _a === void 0 ? void 0 : _a.email) || "—";
-                const soi = m.profil_id === session.user.id;
-                const proprietaire = mail.toLowerCase() === PROPRIETAIRE;
-                const gerable = role === "admin" && !soi && !proprietaire;
-                return (React.createElement("div", { key: m.profil_id, className: "flex items-center gap-2 py-2" },
-                    React.createElement("span", { className: "min-w-0 flex-1" },
-                        React.createElement("span", { className: "block truncate text-sm text-slate-700" }, mail),
-                        React.createElement("span", { className: "text-xs text-slate-400" },
-                            m.role,
-                            proprietaire && " · propriétaire",
-                            soi && !proprietaire && " · toi")),
-                    gerable && (React.createElement("button", { onClick: () => setGere(m), className: "shrink-0 rounded-lg px-3 py-2.5 text-slate-400 active:bg-slate-100", "aria-label": "Gérer l'accès de " + mail }, "\u2022\u2022\u2022"))));
-            })),
-            role === "admin" ? (React.createElement(React.Fragment, null,
-                React.createElement("input", { value: email, onChange: (e) => setEmail(e.target.value), type: "email", inputMode: "email", autoCapitalize: "none", placeholder: "email du collaborateur", className: inputCls + " mb-2" }),
-                React.createElement(Primaire, { onClick: inviter, disabled: !email.trim(), className: "w-full" }, "Inviter"))) : (React.createElement("p", { className: "text-xs text-slate-400" }, "Seul un administrateur peut inviter ou retirer un collaborateur.")),
-            msg && React.createElement("p", { className: "mt-2 text-xs text-slate-500" }, msg)),
+        React.createElement(Equipe, { org: org, session: session, role: role }),
         CFG.demanderConfig && role === "admin" && React.createElement(Section, { titre: "PERSONNALISATION" }),
         CFG.demanderConfig && role === "admin" && React.createElement(Action, { onClick: () => setEcran("enseigne"), icone: React.createElement(Settings2, { className: "h-4 w-4" }) }, "Marque et catalogue"),
         React.createElement(Section, { titre: "DONN\u00C9ES" }),
