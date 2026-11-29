@@ -85,7 +85,7 @@ body{overscroll-behavior-y:none}
 .bg-red-50{background-color:var(--alerte-fond,#FEF2F2)}
 .bg-red-600{background-color:var(--alerte,#DC2626)}
 .bg-slate-100{background-color:var(--fond,#F1F5F9)}
-.bg-slate-900{background-color:var(--encre,#0F172A)}
+.bg-slate-900{background-color:var(--fort-fond,var(--encre,#0F172A))}
 .bg-white{background-color:var(--surface,#FFFFFF)}
 .block{display:block}
 .border-0{border-width:0}
@@ -271,7 +271,7 @@ body{overscroll-behavior-y:none}
 .text-slate-700{color:var(--texte-moyen,#334155)}
 .text-slate-900{color:var(--encre,#0F172A)}
 .text-sm{font-size:0.875rem;line-height:1.25rem}
-.text-white{color:var(--surface,#FFFFFF)}
+.text-white{color:var(--sur-accent,#FFFFFF)}
 .text-xl{font-size:1.25rem;line-height:1.75rem}
 .text-xs{font-size:0.75rem;line-height:1rem}
 .top-1\/2{top:50%}
@@ -299,7 +299,7 @@ body{overscroll-behavior-y:none}
 .z-30{z-index:30}
 .z-40{z-index:40}
 .z-50{z-index:50}
-.h-1\.5{height:.375rem}.h-2{height:.5rem}.h-2\.5{height:.625rem}.w-2{width:.5rem}.w-2\.5{width:.625rem}.mt-1\.5{margin-top:.375rem}.mb-1\.5{margin-bottom:.375rem}.mt-2\.5{margin-top:.625rem}.mb-2\.5{margin-bottom:.625rem}.gap-1\.5{gap:.375rem}.gap-2\.5{gap:.625rem}.gap-x-5{column-gap:1.25rem}.gap-y-1{row-gap:.25rem}.pt-1\.5{padding-top:.375rem}.pb-1\.5{padding-bottom:.375rem}.py-1\.5{padding-top:.375rem;padding-bottom:.375rem}.inset-x-0{left:0;right:0}.h-1{height:.25rem}.h-full{height:100%}.max-w-md{max-width:28rem}.mb-5{margin-bottom:1.25rem}.pb-3{padding-bottom:.75rem}.p-3\.5{padding:.875rem}.px-8{padding-left:2rem;padding-right:2rem}.py-10{padding-top:2.5rem;padding-bottom:2.5rem}.object-contain{object-fit:contain}.object-cover{object-fit:cover}.text-amber-800{color:#92400E}
+.h-1\.5{height:.375rem}.h-2{height:.5rem}.h-2\.5{height:.625rem}.w-2{width:.5rem}.w-2\.5{width:.625rem}.mt-1\.5{margin-top:.375rem}.mb-1\.5{margin-bottom:.375rem}.mt-2\.5{margin-top:.625rem}.mb-2\.5{margin-bottom:.625rem}.gap-1\.5{gap:.375rem}.gap-2\.5{gap:.625rem}.gap-x-5{column-gap:1.25rem}.gap-y-1{row-gap:.25rem}.pt-1\.5{padding-top:.375rem}.pb-1\.5{padding-bottom:.375rem}.py-1\.5{padding-top:.375rem;padding-bottom:.375rem}.inset-x-0{left:0;right:0}.h-1{height:.25rem}.h-full{height:100%}.max-w-md{max-width:28rem}.mb-5{margin-bottom:1.25rem}.pb-3{padding-bottom:.75rem}.p-3\.5{padding:.875rem}.px-8{padding-left:2rem;padding-right:2rem}.py-10{padding-top:2.5rem;padding-bottom:2.5rem}.object-contain{object-fit:contain}.object-cover{object-fit:cover}.text-amber-800{color:var(--avert-texte,#92400E)}
 <style id="theme-boutique">
 /* ============================= BOUTIQUE ==============================
    Clair, bleu, cartes blanches franchement arrondies et ombres très
@@ -329,6 +329,102 @@ body{overscroll-behavior-y:none}
 /* un peu plus d'air entre les blocs, comme sur la maquette */
 .space-y-4 > * + * { margin-top: 1.125rem }
 h1.text-2xl { letter-spacing: -.02em }
+</style>
+<style id="theme-sombre">
+/* ========================= MODE SOMBRE ==============================
+   Le même outil, l'écran éteint autour. On ne change que les jetons de
+   couleur : pas de fonte, pas d'arrondi, pas d'espacement. Tout le
+   reste de la feuille les lit déjà.
+
+   Deux portes d'entrée :
+     • le réglage du téléphone, sauf si la personne a explicitement
+       demandé le clair ;
+     • son choix à elle, qui l'emporte toujours.
+
+   Choix de fond : un gris ardoise très sombre mais pas noir. Le noir
+   pur fait vibrer le texte sur les écrans OLED, et supprime toute
+   possibilité de « surface levée » — or c'est ainsi qu'on distingue
+   une carte de son fond quand les ombres ne se voient plus.
+   ==================================================================== */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --fond: #0B1220;  --surface: #141C2B;  --surface-2: #1D2636;
+    --trait: #2A3447;  --trait-fort: #3A465C;
+    --muet: #7C8AA3;  --muet-fort: #95A3BC;
+    --texte-doux: #BFCADB;  --texte-moyen: #D7DFEC;  --encre: #EEF2F8;
+    --gain: #3DD68C;
+    --alerte-fond: #2A1620;  --alerte: #F2695F;
+    --alerte-texte: #F8A49C;  --alerte-texte-2: #F3867B;
+    --alerte-douce: #CE5A50;  --alerte-douce-2: #8F3D36;
+    --avert-fond: #2A2214;  --avert-texte: #E3B45F;  --avert-texte-2: #C89B43;
+    --avert: #DFA03F;  --moins: #E08050;  --neuf: #FF6B5A;
+    /* une marque de données ne prend pas la couleur du texte : un bloc
+       blanc sur fond sombre écraserait tout le reste du graphique */
+    --trace: #8296B5;
+    /* les ombres ne se voient pas sur du sombre : on les éteint, les
+       filets de la feuille font le travail */
+    --ombre-1: rgba(0,0,0,0);  --ombre-2: rgba(0,0,0,.5);
+    --voile: rgba(3,7,15,.66);
+    --badge-ok-fond: #0E2A20;    --badge-ok: #5BD6A0;
+    --badge-att-fond: #2C1F12;   --badge-att: #E79A62;
+    --badge-info-fond: #13203A;  --badge-info: #7AA7F5;
+    --badge-neutre-fond: #1D2636; --badge-neutre: #A4B2C8;
+    /* la pastille d'initiales : fond sombre teinté, texte clair */
+    --vign-s: 28%;  --vign-l: 20%;  --vign-ts: 48%;  --vign-tl: 74%;
+    /* la carte forte reste sombre : simplement levée d'un cran */
+    --fort-fond: #263450;  --fort-texte: #FFFFFF;
+    --sur-accent: #FFFFFF;
+  }
+}
+
+:root[data-theme="dark"] {
+  --fond: #0B1220;  --surface: #141C2B;  --surface-2: #1D2636;
+  --trait: #2A3447;  --trait-fort: #3A465C;
+  --muet: #7C8AA3;  --muet-fort: #95A3BC;
+  --texte-doux: #BFCADB;  --texte-moyen: #D7DFEC;  --encre: #EEF2F8;
+  --gain: #3DD68C;
+  --alerte-fond: #2A1620;  --alerte: #F2695F;
+  --alerte-texte: #F8A49C;  --alerte-texte-2: #F3867B;
+  --alerte-douce: #CE5A50;  --alerte-douce-2: #8F3D36;
+  --avert-fond: #2A2214;  --avert-texte: #E3B45F;  --avert-texte-2: #C89B43;
+  --avert: #DFA03F;  --moins: #E08050;  --neuf: #FF6B5A;
+  --trace: #8296B5;
+  --ombre-1: rgba(0,0,0,0);  --ombre-2: rgba(0,0,0,.5);
+  --voile: rgba(3,7,15,.66);
+  --badge-ok-fond: #0E2A20;  --badge-ok: #5BD6A0;
+  --badge-att-fond: #2C1F12;   --badge-att: #E79A62;
+  --badge-info-fond: #13203A;  --badge-info: #7AA7F5;
+  --badge-neutre-fond: #1D2636; --badge-neutre: #A4B2C8;
+  /* la pastille d'initiales : fond sombre teinté, texte clair */
+  --vign-s: 28%;  --vign-l: 20%;  --vign-ts: 48%;  --vign-tl: 74%;
+    /* la carte forte reste sombre : simplement levée d'un cran */
+    --fort-fond: #263450;  --fort-texte: #FFFFFF;
+  --sur-accent: #FFFFFF;
+}
+
+/* La barre d'état du téléphone et le fond au-delà du contenu suivent. */
+:root[data-theme="dark"] body,
+:root[data-theme="dark"] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { color-scheme: dark; }
+}
+
+/* Confort : qui demande moins d'animations en a moins. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Le clavier doit laisser une trace visible, en clair comme en sombre. */
+:focus-visible {
+  outline: 2px solid var(--accent, #1D4ED8);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
 </style></style>
 </head>
 <body>
@@ -3848,8 +3944,10 @@ function Vignette({ nom, taille, photo }) {
     for (let i = 0; i < n.length; i++)
         h = (h * 31 + n.charCodeAt(i)) % 360;
     return React.createElement("div", { className: "flex shrink-0 items-center justify-center rounded-xl",
-        style: { width: t, height: t, backgroundColor: "hsl(" + h + " 44% 94%)",
-            color: "hsl(" + h + " 42% 34%)", fontWeight: 600, fontSize: Math.round(t * 0.32) } }, ini);
+        style: { width: t, height: t,
+            backgroundColor: "hsl(" + h + " var(--vign-s,44%) var(--vign-l,94%))",
+            color: "hsl(" + h + " var(--vign-ts,42%) var(--vign-tl,34%))",
+            fontWeight: 600, fontSize: Math.round(t * 0.32) } }, ini);
 }
 
 /* -------------------------------- badge ---------------------------------- */
@@ -3971,7 +4069,7 @@ function heroBoutique({ k, data, periode, setPeriode, setFormule }) {
         React.createElement(BarrePeriodes, { periode: periode, setPeriode: setPeriode }),
         React.createElement("div", { className: "grid grid-cols-2 gap-3" }, cartes.map((c) => {
             const Icone = c.icone;
-            return (React.createElement("button", { key: c.l, onClick: () => setFormule({ l: c.l, f: c.f }), className: `rounded-2xl p-4 text-left shadow-sm ${c.fort ? "" : "bg-white ring-1 ring-slate-200 active:bg-slate-50"}`, style: c.fort ? { backgroundColor: "var(--encre)", color: "var(--surface)" } : undefined },
+            return (React.createElement("button", { key: c.l, onClick: () => setFormule({ l: c.l, f: c.f }), className: `rounded-2xl p-4 text-left shadow-sm ${c.fort ? "" : "bg-white ring-1 ring-slate-200 active:bg-slate-50"}`, style: c.fort ? { backgroundColor: "var(--fort-fond,var(--encre))", color: "var(--fort-texte,var(--surface))" } : undefined },
                 React.createElement("div", { className: "flex items-center gap-2" },
                     React.createElement("span", { className: "flex items-center justify-center rounded-lg", style: { width: 26, height: 26,
                             backgroundColor: c.fort ? "rgba(255,255,255,.14)" : "var(--surface-2)" } },
@@ -5225,7 +5323,7 @@ function Activite({ data, org, boutiques }) {
         React.createElement(BarrePeriodes, { periode: periode, setPeriode: setPeriode }),
 
         React.createElement("div", { className: "rounded-2xl p-4 shadow-sm",
-            style: { backgroundColor: "var(--encre)", color: "var(--surface)" } },
+            style: { backgroundColor: "var(--fort-fond,var(--encre))", color: "var(--fort-texte,var(--surface))" } },
             React.createElement("div", { className: "text-xs opacity-70" },
                 "Chiffre d'affaires · ", libellePeriode(periode).toLowerCase()),
             React.createElement("div", { className: "mt-0.5 text-2xl font-semibold tabular-nums" }, eur(total.ca)),
@@ -5583,6 +5681,54 @@ function BandeauReseau({ org }) {
                 style: { backgroundColor: accent(), opacity: occupe ? 0.6 : 1 } },
                 occupe ? "Envoi…" : "Réessayer maintenant"))));
 }
+/* ============================== APPARENCE ===============================
+   Clair, sombre, ou ce que dit le téléphone.
+
+   Par défaut on suit le réglage du système : c'est ce que la personne a
+   déjà choisi une fois pour toutes, inutile de le lui redemander. Son
+   choix explicite, lui, est gardé et l'emporte.
+
+   Le réglage vit dans le navigateur et non en base : c'est le confort
+   d'un appareil, pas une décision d'entreprise. La vendeuse qui
+   travaille le soir ne doit pas imposer le sombre au patron.
+   ========================================================================= */
+
+const CLE_APPARENCE = "gostock.apparence";
+const APPARENCES = [["systeme", "Système"], ["clair", "Clair"], ["sombre", "Sombre"]];
+
+function lireApparence() {
+    try { return localStorage.getItem(CLE_APPARENCE) || "systeme"; }
+    catch (e) { return "systeme"; }
+}
+
+function poserApparence(v) {
+    const r = document.documentElement;
+    if (v === "clair") r.setAttribute("data-theme", "light");
+    else if (v === "sombre") r.setAttribute("data-theme", "dark");
+    else r.removeAttribute("data-theme");
+    try { localStorage.setItem(CLE_APPARENCE, v); } catch (e) { }
+}
+
+//  Posé avant le premier rendu : sinon l'écran clignote en clair une
+//  fraction de seconde avant de passer au sombre.
+poserApparence(lireApparence());
+
+function ChoixApparence() {
+    const [v, setV] = useState(lireApparence);
+    const choisir = (c) => { poserApparence(c); setV(c); };
+
+    return (React.createElement("div", { className: "rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" },
+        React.createElement("div", { className: "mb-2 text-sm font-medium" }, "Apparence"),
+        React.createElement("div", { className: "flex gap-2" }, APPARENCES.map(([cle, lib]) => (
+            React.createElement("button", { key: cle, onClick: () => choisir(cle),
+                className: "flex-1 rounded-xl px-3 py-2 text-sm font-medium "
+                    + (v === cle ? "" : "bg-slate-100 text-slate-600"),
+                style: v === cle ? { backgroundColor: accentUI(), color: "var(--sur-accent,#FFFFFF)" } : undefined },
+                lib)))),
+        React.createElement("p", { className: "mt-2 text-xs leading-relaxed text-slate-400" },
+            v === "systeme" ? "Suit le réglage de ton téléphone."
+                            : "Ce choix ne vaut que sur cet appareil.")));
+}
 /* ------------------------- marque et catalogue ----------------------------
    Un seul écran sert deux usages : l'assistant de premier démarrage
    (plein écran, pas de croix) et la modification depuis les réglages
@@ -5882,7 +6028,8 @@ function Reglages({ data, save, org, session, role, rafraichir }) {
         role === "admin" && React.createElement(Action, { onClick: () => setEcran("boutiques"), icone: React.createElement(Package, { className: "h-4 w-4" }) },
             (data.boutiques && data.boutiques.length) ? `Mes boutiques (${data.boutiques.length})` : "Mes boutiques"),
         role === "admin" && React.createElement(Action, { onClick: () => setEcran("caisses"), icone: React.createElement(Euro, { className: "h-4 w-4" }) }, "Caisses et \u00E9carts"),
-        CFG.demanderConfig && role === "admin" && React.createElement(Section, { titre: "PERSONNALISATION" }),
+        React.createElement(Section, { titre: "PERSONNALISATION" }),
+        React.createElement(ChoixApparence, null),
         CFG.demanderConfig && role === "admin" && React.createElement(Action, { onClick: () => setEcran("enseigne"), icone: React.createElement(Settings2, { className: "h-4 w-4" }) }, "Marque et catalogue"),
         React.createElement(Section, { titre: "DONN\u00C9ES" }),
         React.createElement(Action, { onClick: exporter, icone: React.createElement(Download, { className: "h-4 w-4" }) }, "Exporter en CSV"),
