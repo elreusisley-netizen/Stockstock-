@@ -28,8 +28,8 @@ const CAS = [
   ["enveloppé par Gmail",
    "https://www.google.com/url?q=" + encodeURIComponent(SB + "?token=" + JET + "&type=magiclink") + "&source=gmail", JET, "magiclink"],
   // Enveloppe non encodée : le « type » se perd après le premier &.
-  // Sans importance — l'application les essaie tous, ce que l'assertion
-  // suivante vérifie. Seul le jeton doit être juste.
+  // On retombe alors sur « magiclink », qui est le type de ces liens.
+  // Seul le jeton doit être exact.
   ["enveloppe non encodée", 
    "https://www.google.com/url?q=https://vzuawuhbsmvxbxmmvpyq.supabase.co/auth/v1/verify?token=" + JET + "&type=signup", JET, null],
   ["jeton collé seul", JET, JET, "magiclink"],
@@ -51,9 +51,17 @@ for (const [nom, entree, attenduHash, attenduType] of CAS) {
 if (!bout) { console.log("  ÉCHEC le bloc n'est pas dans le fichier construit"); ko++; }
 else console.log("  ok    le bloc est bien dans le fichier construit");
 
-// c'est ce qui rend le type secondaire : on les essaie tous
-const boucle = /for \(const type of \[t, "email", "magiclink", "signup"\]\)/.test(h);
-if (!boucle) ko++;
-console.log((boucle ? "  ok    " : "  ÉCHEC ")
-  + "l'application essaie tous les types de jeton");
+// Un seul essai, avec le type écrit dans le lien : réessayer avec
+// d'autres types brûlait le jeton pour rien.
+const unSeul = /verifyOtp\(\{ token_hash: hash, type: t \}\)/.test(h)
+  && !/for \(const type of \[t,/.test(h);
+if (!unSeul) ko++;
+console.log((unSeul ? "  ok    " : "  ÉCHEC ")
+  + "un seul essai de vérification, avec le type du lien");
+
+// Et surtout : le message du serveur n'est pas remplacé par une supposition
+const honnete = h.includes('"Supabase répond : « "') && !h.includes("Le lien a déjà été utilisé ou a expiré");
+if (!honnete) ko++;
+console.log((honnete ? "  ok    " : "  ÉCHEC ")
+  + "le message de Supabase est affiché, pas une supposition");
 process.exit(ko ? 1 : 0);
