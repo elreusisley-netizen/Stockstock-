@@ -1468,7 +1468,16 @@ function kpis(data) {
     const commande = A.filter((a) => a.statut === "commande");
     const vendus = A.filter((a) => a.statut === "vendu");
     const sortis = A.filter((a) => a.statut === "sorti");
-    const valeur = [...dispo, ...reserve].reduce((s, a) => s + coutDe(a), 0);
+    const enRayon = [...dispo, ...reserve];
+    const valeur = enRayon.reduce((s, a) => s + coutDe(a), 0);
+    //  Au prix de vente : celui du catalogue, puisqu'un article en stock
+    //  n'a pas encore de prix à lui. Un produit sans prix de vente
+    //  renseigné ne compte pas — mieux vaut un total un peu bas qu'un
+    //  total inventé.
+    const tarif = {};
+    (data.produits || []).forEach((p) => { tarif[p.id] = +p.prixVente || 0; });
+    const valeurVente = enRayon.reduce((s, a) => s + (tarif[a.produitId] || 0), 0);
+    const sansTarif = enRayon.filter((a) => !tarif[a.produitId]).length;
     const encaisse = vendus.reduce((s, a) => s + encaisseDe(a), 0);
     const coutVentes = vendus.reduce((s, a) => s + coutDe(a), 0);
     const pertes = sortis
@@ -1481,7 +1490,8 @@ function kpis(data) {
     const aExpedier = vendus.filter((a) => !a.dateRemise);
     return {
         dispo: dispo.length, reserve: reserve.length, commande: commande.length,
-        valeur, encaisse, coutVentes, pertes, marge,
+        valeur, valeurVente, sansTarif, enRayon: enRayon.length,
+        encaisse, coutVentes, pertes, marge,
         taux: encaisse > 0 ? (marge / encaisse) * 100 : 0,
         dormant, aExpedier, vendus, sansPrix, sansCout,
     };
@@ -4202,8 +4212,20 @@ function heroBoutique({ k, data, periode, setPeriode, setFormule }) {
             f: "Somme des (prix de vente − frais de vente) des articles vendus sur la période." },
         { l: "Marge nette", v: eur(kp.marge), ev: kp.evMarge, icone: Sparkles,
             f: "Chiffre d'affaires de la période moins le coût d'achat des articles vendus." },
-        { l: "Valeur du stock", v: eur(k.valeur), icone: Package,
-            f: "Somme des coûts d'achat des articles en stock et réservés, aujourd'hui. Ce chiffre ne dépend pas de la période." },
+        //  Deux chiffres, pas un. « Valeur du stock » tout court se
+        //  lisait aussi bien comme ce qu'il a coûté que comme ce qu'il
+        //  rapportera — or l'écart entre les deux, c'est la marge qui
+        //  dort en rayon.
+        { l: "Valeur d'achat", v: eur(k.valeur), icone: Package,
+            sous: k.enRayon + " article" + (k.enRayon > 1 ? "s" : "") + " en rayon",
+            f: "Ce que les articles en stock et réservés ont coûté. Aujourd'hui, pas sur la période." },
+        { l: "Valeur de vente", v: eur(k.valeurVente), icone: Euro,
+            sous: k.sansTarif > 0
+                ? k.sansTarif + " sans prix de vente" : "si tout se vend",
+            f: "Ce que les mêmes articles rapporteraient au prix du catalogue. "
+                + (k.sansTarif > 0
+                    ? "Les " + k.sansTarif + " articles dont le produit n'a pas de prix de vente ne sont pas comptés."
+                    : "Tous les articles en rayon ont un prix de vente.") },
         { l: "Articles vendus", v: String(kp.vendus), ev: kp.evVendus, icone: Check,
             f: "Nombre d'articles vendus sur la période." },
     ];
@@ -4216,10 +4238,14 @@ function heroBoutique({ k, data, periode, setPeriode, setFormule }) {
                     React.createElement("span", { className: "flex items-center justify-center rounded-lg", style: { width: 26, height: 26,
                             backgroundColor: c.fort ? "rgba(255,255,255,.14)" : "var(--surface-2)" } },
                         React.createElement(Icone, { className: "h-3.5 w-3.5", style: { color: c.fort ? "inherit" : accent() } })),
-                    React.createElement("span", { className: "truncate text-xs font-medium", style: { opacity: c.fort ? 0.85 : 1, color: c.fort ? "inherit" : "var(--muet-fort)" } }, c.l)),
+                    React.createElement("span", { className: "text-xs font-medium leading-tight", style: { opacity: c.fort ? 0.85 : 1, color: c.fort ? "inherit" : "var(--muet-fort)" } }, c.l)),
                 React.createElement("div", { className: "mt-2 text-2xl font-semibold tabular-nums tracking-tight" }, c.v),
                 React.createElement("div", { style: { marginTop: "2px", minHeight: "16px" } },
-                    React.createElement(Evolution, { pct: c.ev }))));
+                    c.sous
+                        ? React.createElement("span", { className: "text-xs",
+                            style: { color: c.fort ? "inherit" : "var(--muet)",
+                                     opacity: c.fort ? 0.7 : 1 } }, c.sous)
+                        : React.createElement(Evolution, { pct: c.ev }))));
         })),
         React.createElement("div", { className: "rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" },
             React.createElement("div", { className: "mb-2 flex items-baseline justify-between" },
