@@ -809,7 +809,10 @@ function App() {
     const [org, setOrg] = useState(null);
     const [refus, setRefus] = useState(false);
     const [vus, setVus] = useState(null);
-    const [role, setRole] = useState("membre");
+    // null = rôle pas encore lu. Le distinguer de « membre » est
+    // nécessaire : sinon celui qui vient de créer l'espace est pris pour
+    // un invité et renvoyé vers l'écran d'attente, sans issue.
+    const [role, setRole] = useState(null);
     const [data, setData] = useState(null);
     const [err, setErr] = useState(null);
     const [passe, setPasse] = useState([]);
@@ -838,6 +841,13 @@ function App() {
                     id: session.user.id, email: session.user.email,
                     nom: (session.user.email || "").split("@")[0],
                 }, { onConflict: "id" });
+                // Le rôle est toujours relu en base : après une création ou
+                // une invitation acceptée, c'est elle qui l'a décidé, pas nous.
+                const lireRole = async (orgId) => {
+                    const { data: r } = await sb.from("membres").select("role")
+                        .eq("organisation_id", orgId).eq("profil_id", session.user.id).limit(1);
+                    setRole((r && r[0] && r[0].role) || "membre");
+                };
                 // 1. déjà membre ?
                 const { data: m, error } = await sb.from("membres")
                     .select("organisation_id, role").eq("profil_id", session.user.id).limit(1);
@@ -851,6 +861,7 @@ function App() {
                 // 2. une invitation valable à son nom ?
                 const { data: rejointe } = await sb.rpc("rejoindre_par_invitation");
                 if (rejointe) {
+                    await lireRole(rejointe);
                     setOrg(rejointe);
                     return;
                 }
@@ -860,6 +871,7 @@ function App() {
                     setRefus(true);
                     return;
                 }
+                await lireRole(nouvelle);
                 setOrg(nouvelle);
             }
             catch (e) {
@@ -999,7 +1011,7 @@ function App() {
         return React.createElement(Connexion, null);
     if (refus)
         return React.createElement(Refus, { email: session.user.email });
-    if (etatReg === "inconnu")
+    if (etatReg === "inconnu" || (etatReg === "absent" && role === null))
         return React.createElement("p", { className: "p-8 text-center text-sm text-slate-400" }, "Chargement\u2026");
     if (etatReg === "absent")
         return role === "admin"
