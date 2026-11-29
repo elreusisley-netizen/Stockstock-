@@ -1190,59 +1190,115 @@ function Refus({ email }) {
                 " ne fait partie d'aucune \u00E9quipe. Demande \u00E0 l'administrateur de t'inviter depuis cette m\u00EAme adresse."),
             React.createElement(Secondaire, { onClick: () => sb.auth.signOut(), className: "mt-4 w-full" }, "Changer d'adresse"))));
 }
+/* ============================== CONNEXION ===============================
+   Adresse et mot de passe, point.
+
+   Pourquoi pas le lien magique. Il dépendait d'un email qui arrive, d'un
+   jeton à usage unique, et d'un domaine d'envoi. Dans les faits, Gmail
+   visite les liens qu'il reçoit pour les contrôler, ce qui consomme le
+   jeton avant son destinataire : Supabase répondait « Email link is
+   invalid or has expired » sur un lien jamais cliqué. S'y ajoutait la
+   limite de quelques messages par heure du service d'envoi intégré.
+
+   Pour une boutique à Kinshasa, avec plusieurs vendeuses et une
+   connexion capricieuse, faire dépendre l'entrée d'un email qui doit
+   arriver était une mauvaise fondation. Un mot de passe ne dépend de
+   rien.
+
+   Le lien par email reste disponible en second recours, replié : il
+   rend service sur ordinateur, et il ne coûte rien de le garder.
+   ========================================================================= */
+
 function Connexion() {
+    const [mode, setMode] = useState("mdp");      // mdp | email
+    const [premier, setPremier] = useState(false); // première connexion ?
     const [email, setEmail] = useState("");
+    const [mdp, setMdp] = useState("");
     const [code, setCode] = useState("");
     const [lien, setLien] = useState("");
-    const [etat, setEtat] = useState("email"); // email | envoi | code | verif
+    const [etat, setEtat] = useState("saisie");   // saisie | envoi | code | verif
     const [msg, setMsg] = useState("");
-    const envoyer = async () => {
-        if (!email.trim())
+    const [replis, setReplis] = useState(false);
+
+    const adresse = () => email.trim().toLowerCase();
+
+    /* ------------------------------ mot de passe -------------------------- */
+    const entrer = async () => {
+        if (!adresse() || mdp.length < 8) return;
+        setEtat("verif");
+        setMsg("");
+        const { error } = await sb.auth.signInWithPassword({ email: adresse(), password: mdp });
+        if (!error) return;   // connecté : l'application prend le relais
+        setEtat("saisie");
+        //  « Invalid login credentials » couvre aussi bien le mauvais mot
+        //  de passe que le compte inexistant : Supabase ne les distingue
+        //  pas, et c'est voulu. On le dit sans prétendre savoir lequel.
+        setMsg(/invalid login/i.test(error.message || "")
+            ? "Adresse ou mot de passe incorrect. Si c'est ta première connexion, "
+              + "utilise « Créer mon accès » juste en dessous."
+            : "Supabase répond : « " + (error.message || "erreur inconnue")
+              + " » (code " + (error.status || "?") + ").");
+    };
+
+    const creer = async () => {
+        if (!adresse() || mdp.length < 8) return;
+        setEtat("verif");
+        setMsg("");
+        const { data, error } = await sb.auth.signUp({ email: adresse(), password: mdp });
+        if (error) {
+            setEtat("saisie");
+            setMsg(/already registered/i.test(error.message || "")
+                ? "Cette adresse a déjà un accès. Connecte-toi avec ton mot de passe."
+                : "Supabase répond : « " + (error.message || "erreur inconnue")
+                  + " » (code " + (error.status || "?") + ").");
             return;
+        }
+        //  Sans session, c'est que Supabase exige une confirmation par
+        //  email. On le dit clairement plutôt que de laisser l'écran
+        //  tourner dans le vide.
+        if (!data || !data.session) {
+            setEtat("saisie");
+            setMsg("Le compte est créé mais Supabase demande une confirmation par email. "
+                + "Dans le tableau de bord : Authentication → Providers → Email, "
+                + "décoche « Confirm email ».");
+            return;
+        }
+    };
+
+    /* --------------------------- le lien, en second ----------------------- */
+    const envoyer = async () => {
+        if (!adresse()) return;
         setEtat("envoi");
         setMsg("");
         const { error } = await sb.auth.signInWithOtp({
-            email: email.trim().toLowerCase(),
+            email: adresse(),
             options: { emailRedirectTo: window.location.href.split("#")[0] },
         });
-        if (error) {
-            setMsg(error.message);
-            setEtat("email");
-        }
-        else
-            setEtat("code");
+        if (error) { setMsg(error.message); setEtat("saisie"); }
+        else setEtat("code");
     };
+
     const valider = async () => {
         const t = code.replace(/\D/g, "");
-        if (t.length < 4) {
-            setMsg("Recopie le code complet de l'email.");
-            return;
-        }
+        if (t.length < 4) { setMsg("Recopie le code complet de l'email."); return; }
         setEtat("verif");
         setMsg("");
-        // Supabase attend un type différent selon que le compte existe déjà
-        // ou vient d'être créé. On essaie les trois plutôt que de deviner.
         let dernier = null;
         for (const type of ["email", "magiclink", "signup"]) {
-            const { error } = await sb.auth.verifyOtp({
-                email: email.trim().toLowerCase(), token: t, type,
-            });
-            if (!error)
-                return; // connecté : l'application prend le relais
+            const { error } = await sb.auth.verifyOtp({ email: adresse(), token: t, type });
+            if (!error) return;
             dernier = error;
         }
         setMsg("Supabase répond : « " + ((dernier && dernier.message) || "erreur inconnue")
-            + " » (code " + ((dernier && dernier.status) || "?") + "). Utilise le code du "
-            + "dernier email reçu ; en redemander un annule le précédent.");
+            + " » (code " + ((dernier && dernier.status) || "?") + ").");
         setEtat("code");
     };
-    // Solution de repli : on extrait le jeton du lien contenu dans l'email.
+
     const viaLien = async () => {
         setMsg("");
         setEtat("verif");
         try {
             let brut = lien.trim();
-            // Gmail enveloppe : https://www.google.com/url?q=<le vrai lien>
             const enveloppe = /[?&](?:q|url|continue)=(https?%3A|https?:)[^&\s]*/i.exec(brut);
             if (enveloppe)
                 brut = decodeURIComponent(enveloppe[0].slice(enveloppe[0].indexOf("=") + 1));
@@ -1252,55 +1308,129 @@ function Connexion() {
                                : (/^[A-Za-z0-9_.\-]{16,}$/.test(brut) ? brut : null);
             const t = genre ? genre[1] : "magiclink";
             if (!hash)
-                throw new Error("Je ne trouve pas de jeton là-dedans. Dans Gmail, appuie "
-                    + "longuement sur « Sign in » puis « Copier le lien » — et colle "
-                    + "le lien entier, pas l'adresse de la page une fois ouverte.");
+                throw new Error("Je ne trouve pas de jeton là-dedans. Colle le lien entier "
+                    + "de l'email, pas l'adresse de la page une fois ouverte.");
             const { error } = await sb.auth.verifyOtp({ token_hash: hash, type: t });
-            if (!error)
-                return;
+            if (!error) return;
             throw new Error("Supabase répond : « " + (error.message || "erreur inconnue")
                 + " » (type " + t + ", code " + (error.status || "?") + ").");
-        }
-        catch (e) {
+        } catch (e) {
             setMsg(e.message || String(e));
             setEtat("code");
         }
     };
+
+    /* --------------------------------- écran ------------------------------ */
+    const champ = "w-full rounded-xl bg-slate-100 px-3.5 py-3 text-base ring-1 ring-slate-200 "
+        + "placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600";
+    const occupe = etat === "verif" || etat === "envoi";
+
+    const erreur = msg && React.createElement("p", {
+        className: "mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm leading-relaxed text-red-800" }, msg);
+
     return (React.createElement("div", { className: "min-h-screen bg-slate-100 px-5 pt-20 antialiased" },
         React.createElement("div", { className: "mx-auto max-w-sm" },
             React.createElement("div", { className: "mb-8" },
-                React.createElement("div", { className: "mb-4 flex h-14 w-14 items-center justify-center rounded-2xl", style: { backgroundColor: accent() } },
+                React.createElement("div", { className: "mb-4 flex h-14 w-14 items-center justify-center rounded-2xl",
+                    style: { backgroundColor: accent() } },
                     React.createElement(Package, { className: "h-7 w-7 text-white", strokeWidth: 1.75 })),
                 React.createElement("h1", { className: "text-2xl font-semibold tracking-tight" }, nomEnseigne()),
-                React.createElement("p", { className: "mt-1 text-sm text-slate-500" }, "Stock, commandes et ventes, partag\u00E9s en temps r\u00E9el.")),
-            React.createElement("div", { className: "rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200" }, etat === "code" || etat === "verif" ? (React.createElement(React.Fragment, null,
-                React.createElement("p", { className: "text-sm font-medium" }, "Entre ton code"),
-                React.createElement("p", { className: "mt-1 mb-4 text-sm leading-relaxed text-slate-500" },
-                    "Le code envoy\u00E9 \u00E0",
-                    " ",
-                    React.createElement("b", { className: "text-slate-700" }, email),
-                    " est \u00E0 recopier ici, en entier."),
-                React.createElement("input", { value: code, onChange: (e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 12)), type: "tel", inputMode: "numeric", autoComplete: "one-time-code", autoFocus: true, onKeyDown: (e) => { if (e.key === "Enter")
-                        valider(); }, placeholder: "000000", className: "mb-3 w-full rounded-xl bg-slate-100 px-3 py-3 text-center text-2xl font-semibold tabular-nums ring-1 ring-slate-200 placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600" }),
-                React.createElement(Primaire, { onClick: valider, disabled: etat === "verif" || code.length < 4, className: "w-full" }, etat === "verif" ? "Vérification…" : "Se connecter"),
-                msg && (React.createElement("p", { className: "mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" }, msg)),
-                React.createElement("div", { className: "mt-4 flex gap-4" },
-                    React.createElement("button", { onClick: () => { setCode(""); setMsg(""); envoyer(); }, className: "text-sm font-medium text-blue-700" }, "Renvoyer un code"),
-                    React.createElement("button", { onClick: () => { setEtat("email"); setCode(""); setMsg(""); }, className: "text-sm font-medium text-slate-500" }, "Changer d'adresse")),
-                React.createElement("div", { className: "mt-5 border-t border-slate-100 pt-4" },
-                    React.createElement("label", { className: "mb-1.5 block text-xs font-medium text-slate-500" }, "Le code ne marche pas ? Colle le lien de l'email"),
-                    React.createElement("input", { value: lien, onChange: (e) => setLien(e.target.value), type: "url", autoCapitalize: "none", autoCorrect: "off", placeholder: "https://\u2026supabase.co/auth/v1/verify?\u2026", className: "mb-2 w-full rounded-xl bg-slate-100 px-3 py-2.5 text-sm ring-1 ring-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600" }),
-                    React.createElement(Secondaire, { onClick: viaLien, className: "w-full" }, "Se connecter avec le lien"),
-                    React.createElement("p", { className: "mt-2 text-xs leading-relaxed text-slate-400" }, "Dans Gmail, appuie longuement sur \u00AB Sign in \u00BB puis \u00AB Copier le lien \u00BB.")),
-                React.createElement("p", { className: "mt-4 text-xs leading-relaxed text-slate-400" }, "Prends le code du dernier email re\u00E7u : en redemander un annule le pr\u00E9c\u00E9dent. Valable une heure."))) : (React.createElement(React.Fragment, null,
-                React.createElement("label", { className: "mb-1.5 block text-xs font-medium text-slate-500" }, "Adresse email"),
-                React.createElement("input", { value: email, onChange: (e) => setEmail(e.target.value), type: "email", inputMode: "email", autoCapitalize: "none", autoCorrect: "off", onKeyDown: (e) => { if (e.key === "Enter")
-                        envoyer(); }, placeholder: "prenom@exemple.com", className: "mb-3 w-full rounded-xl bg-slate-100 px-3.5 py-3 text-base ring-1 ring-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600" }),
-                React.createElement(Primaire, { onClick: envoyer, disabled: etat === "envoi" || !email.trim(), className: "w-full" }, etat === "envoi" ? "Envoi en cours…" : "Recevoir mon code"),
-                msg && (React.createElement("p", { className: "mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" }, msg)),
-                React.createElement("p", { className: "mt-4 text-xs leading-relaxed text-slate-400" }, "Tu recevras un code \u00E0 six chiffres \u00E0 recopier ici. Rien \u00E0 installer, aucun mot de passe \u00E0 retenir.")))),
-            React.createElement("p", { className: "mt-6 text-center text-xs text-slate-400" }, "Nouveau dans l'\u00E9quipe ? Utilise l'adresse \u00E0 laquelle tu as re\u00E7u l'invitation."))));
+                React.createElement("p", { className: "mt-1 text-sm text-slate-500" },
+                    "Stock, commandes et ventes, partagés en temps réel.")),
+
+            React.createElement("div", { className: "rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200" },
+
+                (mode === "mdp") ? React.createElement(React.Fragment, null,
+                    React.createElement("label", { className: "mb-1.5 block text-xs font-medium text-slate-500" }, "Adresse email"),
+                    React.createElement("input", { value: email, onChange: (e) => setEmail(e.target.value),
+                        type: "email", inputMode: "email", autoCapitalize: "none", autoCorrect: "off",
+                        autoComplete: "username", placeholder: "prenom@exemple.com",
+                        className: champ + " mb-3" }),
+
+                    React.createElement("label", { className: "mb-1.5 block text-xs font-medium text-slate-500" }, "Mot de passe"),
+                    React.createElement("input", { value: mdp, onChange: (e) => setMdp(e.target.value),
+                        type: "password", autoCapitalize: "none", autoCorrect: "off",
+                        autoComplete: premier ? "new-password" : "current-password",
+                        onKeyDown: (e) => { if (e.key === "Enter") (premier ? creer() : entrer()); },
+                        placeholder: "au moins 8 caractères", className: champ + " mb-3" }),
+
+                    React.createElement(Primaire, {
+                        onClick: premier ? creer : entrer,
+                        disabled: occupe || !email.trim() || mdp.length < 8, className: "w-full" },
+                        occupe ? "Un instant…" : premier ? "Créer mon accès" : "Se connecter"),
+
+                    erreur,
+
+                    React.createElement("button", {
+                        onClick: () => { setPremier(!premier); setMsg(""); },
+                        className: "mt-4 text-sm font-medium", style: { color: accentUI() } },
+                        premier ? "J'ai déjà un accès" : "Première connexion ? Créer mon accès"),
+
+                    React.createElement("p", { className: "mt-3 text-xs leading-relaxed text-slate-400" },
+                        premier
+                            ? "Utilise l'adresse à laquelle tu as reçu l'invitation : c'est elle qui "
+                              + "te rattache à l'équipe."
+                            : "Aucun email à attendre, aucun lien à cliquer.")
+
+                ) : (etat === "code" || etat === "verif") ? React.createElement(React.Fragment, null,
+                    React.createElement("p", { className: "text-sm font-medium" }, "Entre ton code"),
+                    React.createElement("p", { className: "mt-1 mb-4 text-sm leading-relaxed text-slate-500" },
+                        "Le code envoyé à ", React.createElement("b", { className: "text-slate-700" }, email),
+                        " est à recopier ici, en entier."),
+                    React.createElement("input", { value: code,
+                        onChange: (e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 12)),
+                        type: "tel", inputMode: "numeric", autoComplete: "one-time-code", autoFocus: true,
+                        onKeyDown: (e) => { if (e.key === "Enter") valider(); }, placeholder: "000000",
+                        className: "mb-3 w-full rounded-xl bg-slate-100 px-3 py-3 text-center text-2xl "
+                            + "font-semibold tabular-nums ring-1 ring-slate-200 placeholder:text-slate-300 "
+                            + "focus:outline-none focus:ring-2 focus:ring-blue-600" }),
+                    React.createElement(Primaire, { onClick: valider,
+                        disabled: etat === "verif" || code.length < 4, className: "w-full" },
+                        etat === "verif" ? "Vérification…" : "Se connecter"),
+                    erreur,
+                    React.createElement("div", { className: "mt-4 flex gap-4" },
+                        React.createElement("button", { onClick: () => { setCode(""); setMsg(""); envoyer(); },
+                            className: "text-sm font-medium", style: { color: accentUI() } }, "Renvoyer un code"),
+                        React.createElement("button", { onClick: () => { setMode("mdp"); setEtat("saisie"); setMsg(""); },
+                            className: "text-sm font-medium text-slate-500" }, "Revenir au mot de passe")),
+                    React.createElement("div", { className: "mt-5 border-t border-slate-100 pt-4" },
+                        React.createElement("label", { className: "mb-1.5 block text-xs font-medium text-slate-500" },
+                            "Le code ne marche pas ? Colle le lien de l'email"),
+                        React.createElement("input", { value: lien, onChange: (e) => setLien(e.target.value),
+                            type: "url", autoCapitalize: "none", autoCorrect: "off",
+                            placeholder: "https://…supabase.co/auth/v1/verify?…",
+                            className: "mb-2 w-full rounded-xl bg-slate-100 px-3 py-2.5 text-sm ring-1 "
+                                + "ring-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-2 "
+                                + "focus:ring-blue-600" }),
+                        React.createElement(Secondaire, { onClick: viaLien, className: "w-full" },
+                            "Se connecter avec le lien"))
+
+                ) : React.createElement(React.Fragment, null,
+                    React.createElement("label", { className: "mb-1.5 block text-xs font-medium text-slate-500" }, "Adresse email"),
+                    React.createElement("input", { value: email, onChange: (e) => setEmail(e.target.value),
+                        type: "email", inputMode: "email", autoCapitalize: "none", autoCorrect: "off",
+                        onKeyDown: (e) => { if (e.key === "Enter") envoyer(); },
+                        placeholder: "prenom@exemple.com", className: champ + " mb-3" }),
+                    React.createElement(Primaire, { onClick: envoyer, disabled: occupe || !email.trim(),
+                        className: "w-full" }, occupe ? "Envoi en cours…" : "Recevoir un lien"),
+                    erreur,
+                    React.createElement("button", { onClick: () => { setMode("mdp"); setMsg(""); },
+                        className: "mt-4 text-sm font-medium text-slate-500" },
+                        "Revenir au mot de passe"))),
+
+            //  Le lien reste là, mais replié : il n'est plus le chemin normal.
+            mode === "mdp" && React.createElement("div", { className: "mt-4 text-center" },
+                replis
+                    ? React.createElement("button", { onClick: () => { setMode("email"); setMsg(""); },
+                        className: "text-sm font-medium text-slate-500" },
+                        "Recevoir un lien par email à la place")
+                    : React.createElement("button", { onClick: () => setReplis(true),
+                        className: "text-xs text-slate-400" }, "Autre moyen de se connecter")),
+
+            React.createElement("p", { className: "mt-6 text-center text-xs leading-relaxed text-slate-400" },
+                "Nouveau dans l'équipe ? Utilise l'adresse à laquelle tu as reçu l'invitation."))));
 }
+
 /* --------------------------------- calculs -------------------------------- */
 /* Source de vérité des montants : utilisée par les KPI de l'accueil
    ET par l'analyse mensuelle. Une seule définition, jamais dupliquée. */
