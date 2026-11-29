@@ -1273,7 +1273,7 @@ function Connexion() {
                     React.createElement("b", { className: "text-slate-700" }, email),
                     " est \u00E0 recopier ici, en entier."),
                 React.createElement("input", { value: code, onChange: (e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 12)), type: "tel", inputMode: "numeric", autoComplete: "one-time-code", autoFocus: true, onKeyDown: (e) => { if (e.key === "Enter")
-                        valider(); }, placeholder: "00000000", className: "mb-3 w-full rounded-xl bg-slate-100 px-3 py-3 text-center text-2xl font-semibold tabular-nums ring-1 ring-slate-200 placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600" }),
+                        valider(); }, placeholder: "000000", className: "mb-3 w-full rounded-xl bg-slate-100 px-3 py-3 text-center text-2xl font-semibold tabular-nums ring-1 ring-slate-200 placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600" }),
                 React.createElement(Primaire, { onClick: valider, disabled: etat === "verif" || code.length < 4, className: "w-full" }, etat === "verif" ? "Vérification…" : "Se connecter"),
                 msg && (React.createElement("p", { className: "mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" }, msg)),
                 React.createElement("div", { className: "mt-4 flex gap-4" },
