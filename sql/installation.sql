@@ -1,0 +1,606 @@
+-- =====================================================================
+--  INSTALLATION — base de données d'un nouveau client
+--
+--  À exécuter UNE SEULE FOIS, sur un projet Supabase vide :
+--  SQL Editor → New query → tout coller → Run.
+--
+--  Le script est rejouable : le relancer ne détruit rien.
+--  Il ne contient aucune adresse email ni aucun nom en dur : le premier
+--  compte qui se connecte devient propriétaire de l'espace, et tout le
+--  paramétrage (enseigne, tailles, canaux, devise) se fait depuis
+--  l'application elle-même.
+-- =====================================================================
+
+create extension if not exists pg_trgm;
+
+-- ------------------------------------------------------------- 1. types
+-- admin   : toute la gestion, sauf les actes liés à la propriété
+-- membre  : même visibilité, sans la gestion des accès
+-- vendeur : interface de vente, sans aucun accès aux coûts ni aux marges
+do $$ begin
+  create type role_membre as enum ('admin', 'membre', 'vendeur');
+exception when duplicate_object then null; end $$;
+-- base créée avant l'arrivée du rôle vendeur
+alter type role_membre add value if not exists 'vendeur';
+
+do $$ begin
+  create type statut_article as enum ('commande', 'stock', 'reserve', 'vendu', 'sorti');
+exception when duplicate_object then null; end $$;
+
+do $$ begin
+  create type motif_sortie as enum ('erreur', 'rembourse', 'perdu', 'offert');
+exception when duplicate_object then null; end $$;
+
+-- --------------------------------------------------------- 2. l'instance
+--  Une ligne unique qui décrit ce déploiement.
+--  ouverte = false : une seule organisation, celle du client (cas normal).
+--  ouverte = true  : chaque nouveau compte crée la sienne (mode SaaS).
+--  Passer en mode SaaS plus tard tient donc en un UPDATE, sans migration.
+create table if not exists instance (
+  id       boolean primary key default true check (id),
+  ouverte  boolean not null default false,
+  cree_le  timestamptz not null default now()
+);
+insert into instance (id) values (true) on conflict (id) do nothing;
+
+-- ---------------------------------------------------------- 3. les gens
+create table if not exists profils (
+  id      uuid primary key references auth.users on delete cascade,
+  email   text,
+  nom     text,
+  cree_le timestamptz not null default now()
+);
+
+create or replace function creer_profil()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  insert into profils (id, email, nom)
+  values (new.id, new.email,
+          coalesce(new.raw_user_meta_data->>'name', split_part(new.email, '@', 1)))
+  on conflict (id) do nothing;
+  return new;
+end $$;
+
+drop trigger if exists trg_creer_profil on auth.users;
+create trigger trg_creer_profil after insert on auth.users
+  for each row execute function creer_profil();
+
+-- -------------------------------------------------- 4. les organisations
+create table if not exists organisations (
+  id           uuid primary key default gen_random_uuid(),
+  nom          text not null,
+  proprietaire uuid references profils on delete set null,
+  fuseau       text not null default 'Europe/Paris',
+  cree_le      timestamptz not null default now()
+);
+-- rejouabilité : la colonne peut manquer sur une base créée avant
+alter table organisations add column if not exists proprietaire uuid references profils on delete set null;
+
+create table if not exists membres (
+  organisation_id uuid not null references organisations on delete cascade,
+  profil_id       uuid not null references profils on delete cascade,
+  role            role_membre not null default 'membre',
+  cree_le         timestamptz not null default now(),
+  primary key (organisation_id, profil_id)
+);
+
+create or replace function est_membre(org uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from membres m
+                  where m.organisation_id = org and m.profil_id = auth.uid());
+$$;
+
+create or replace function est_admin(org uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from membres m
+                  where m.organisation_id = org and m.profil_id = auth.uid()
+                    and m.role = 'admin');
+$$;
+
+create or replace function est_proprietaire(org uuid, profil uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from organisations o
+                  where o.id = org and o.proprietaire = profil);
+$$;
+
+create or replace function est_vendeur(org uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from membres m
+                  where m.organisation_id = org and m.profil_id = auth.uid()
+                    and m.role::text = 'vendeur');
+$$;
+
+-- Tout sauf vendeur. C'est la condition de lecture des données sensibles :
+-- coûts d'achat, marges, journal des modifications, sauvegardes.
+create or replace function voit_les_couts(org uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select est_membre(org) and not est_vendeur(org);
+$$;
+
+create table if not exists invitations (
+  id              uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references organisations on delete cascade,
+  email           text not null,
+  role            role_membre not null default 'membre',
+  jeton           uuid not null unique default gen_random_uuid(),
+  expire_le       timestamptz not null default now() + interval '72 hours',
+  accepte_le      timestamptz,
+  cree_par        uuid references profils,
+  cree_le         timestamptz not null default now()
+);
+create index if not exists idx_invitations_email on invitations (lower(email))
+  where accepte_le is null;
+
+-- ------------------------------------------------------- 5. le catalogue
+--  « echelle » est un simple identifiant libre : il renvoie à une échelle
+--  définie par le client dans les réglages (pointures, contenances,
+--  capacités…). Aucune contrainte de valeur, donc aucune migration à
+--  faire quand le client ajoute une échelle.
+create table if not exists produits (
+  id              uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references organisations on delete cascade,
+  nom             text not null,
+  echelle         text not null default 'aucune',
+  cree_par        uuid references profils,
+  cree_le         timestamptz not null default now(),
+  supprime_le     timestamptz
+);
+create index if not exists idx_produits_org on produits (organisation_id) where supprime_le is null;
+create index if not exists idx_produits_nom_trgm on produits using gin (nom gin_trgm_ops);
+
+-- adresse publique de la photo, dans l'espace de stockage ci-dessous
+alter table produits add column if not exists photo text;
+
+create table if not exists articles (
+  id               uuid primary key default gen_random_uuid(),
+  organisation_id  uuid not null references organisations on delete cascade,
+  produit_id       uuid not null references produits on delete cascade,
+
+  -- les deux axes qui distinguent deux exemplaires d'un même produit
+  couleur          text,
+  taille           text,
+
+  statut           statut_article not null default 'stock',
+  motif            motif_sortie,
+
+  cout             numeric(12,2),
+  frais_achat      numeric(12,2) not null default 0,
+  prix             numeric(12,2),
+  frais_vente      numeric(12,2) not null default 0,
+
+  acheteur         text,
+  canal            text,
+  fournisseur      text,
+  notes            text,
+
+  date_achat       date default current_date,
+  date_vente       date,
+  date_remise      date,
+  reservation_id   text,
+  date_reservation date,
+
+  cree_par         uuid references profils,
+  cree_le          timestamptz not null default now(),
+  modifie_le       timestamptz not null default now(),
+  supprime_le      timestamptz,
+
+  constraint motif_si_sorti check (statut <> 'sorti' or motif is not null)
+);
+create index if not exists idx_articles_liste
+  on articles (organisation_id, statut, produit_id) where supprime_le is null;
+create index if not exists idx_articles_reservation
+  on articles (organisation_id, reservation_id) where statut = 'reserve';
+
+create or replace function toucher_modifie_le()
+returns trigger language plpgsql as $$
+begin new.modifie_le = now(); return new; end $$;
+
+drop trigger if exists trg_articles_modifie on articles;
+create trigger trg_articles_modifie before update on articles
+  for each row execute function toucher_modifie_le();
+
+-- --------------------------------------------------------- 6. réglages
+--  L'enseigne, le vocabulaire des axes, les échelles, les canaux et la
+--  devise. En base et non dans le navigateur : toute l'équipe partage
+--  donc la même configuration, et un changement se propage aussitôt.
+create table if not exists reglages (
+  organisation_id uuid primary key references organisations on delete cascade,
+  valeurs         jsonb not null default '{}'::jsonb,
+  maj_le          timestamptz not null default now(),
+  maj_par         uuid references profils
+);
+
+create or replace function toucher_reglages()
+returns trigger language plpgsql as $$
+begin new.maj_le = now(); new.maj_par = auth.uid(); return new; end $$;
+
+drop trigger if exists trg_reglages_maj on reglages;
+create trigger trg_reglages_maj before insert or update on reglages
+  for each row execute function toucher_reglages();
+
+-- --------------------------------------------------------- 7. historique
+create table if not exists journal (
+  id              bigserial primary key,
+  organisation_id uuid not null references organisations on delete cascade,
+  entite          text not null,
+  entite_id       uuid,
+  action          text not null,          -- creation | modification | suppression
+  diff            jsonb,
+  acteur_id       uuid references profils,
+  cree_le         timestamptz not null default now()
+);
+create index if not exists idx_journal_org on journal (organisation_id, cree_le desc);
+
+create or replace function journaliser()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  d jsonb := '{}'::jsonb;
+  cle text;
+  techniques text[] := array['modifie_le', 'cree_le'];
+begin
+  if tg_op = 'UPDATE' then
+    for cle in select jsonb_object_keys(to_jsonb(new)) loop
+      if cle = any(techniques) then continue; end if;
+      if to_jsonb(new) -> cle is distinct from to_jsonb(old) -> cle then
+        d := d || jsonb_build_object(cle,
+                 jsonb_build_array(to_jsonb(old) -> cle, to_jsonb(new) -> cle));
+      end if;
+    end loop;
+    if d = '{}'::jsonb then return new; end if;   -- rien de notable : pas de bruit
+  end if;
+
+  insert into journal (organisation_id, entite, entite_id, action, diff, acteur_id)
+  values (
+    (to_jsonb(coalesce(new, old)) ->> 'organisation_id')::uuid,
+    tg_table_name,
+    (to_jsonb(coalesce(new, old)) ->> 'id')::uuid,
+    case tg_op when 'INSERT' then 'creation'
+               when 'UPDATE' then 'modification'
+               else 'suppression' end,
+    case when tg_op = 'UPDATE' then d else to_jsonb(coalesce(new, old)) end,
+    auth.uid()
+  );
+  return coalesce(new, old);
+end $$;
+
+drop trigger if exists trg_journal_articles on articles;
+create trigger trg_journal_articles after insert or update or delete on articles
+  for each row execute function journaliser();
+
+drop trigger if exists trg_journal_produits on produits;
+create trigger trg_journal_produits after insert or update or delete on produits
+  for each row execute function journaliser();
+
+-- -------------------------------------------------------- 8. sauvegardes
+create table if not exists sauvegardes (
+  id              bigserial primary key,
+  organisation_id uuid not null references organisations on delete cascade,
+  contenu         jsonb not null,
+  nb_produits     integer not null default 0,
+  nb_articles     integer not null default 0,
+  origine         text not null default 'automatique',
+  cree_le         timestamptz not null default now()
+);
+create index if not exists idx_sauvegardes_org on sauvegardes (organisation_id, cree_le desc);
+
+create or replace function faire_sauvegarde(p_org uuid default null,
+                                            p_origine text default 'automatique')
+returns integer language plpgsql security definer set search_path = public, pg_temp as $$
+declare o record; n integer := 0;
+begin
+  if p_org is not null and not est_membre(p_org) then
+    raise exception 'Accès refusé';
+  end if;
+
+  for o in select id from organisations where p_org is null or id = p_org loop
+    insert into sauvegardes (organisation_id, contenu, nb_produits, nb_articles, origine)
+    select o.id,
+           jsonb_build_object(
+             'produits', coalesce((select jsonb_agg(to_jsonb(p)) from produits p
+                                    where p.organisation_id = o.id and p.supprime_le is null), '[]'::jsonb),
+             'articles', coalesce((select jsonb_agg(to_jsonb(a)) from articles a
+                                    where a.organisation_id = o.id and a.supprime_le is null), '[]'::jsonb),
+             'reglages', coalesce((select valeurs from reglages r
+                                    where r.organisation_id = o.id), '{}'::jsonb)
+           ),
+           (select count(*) from produits p where p.organisation_id = o.id and p.supprime_le is null),
+           (select count(*) from articles a where a.organisation_id = o.id and a.supprime_le is null),
+           p_origine;
+    n := n + 1;
+
+    delete from sauvegardes s
+     where s.organisation_id = o.id
+       and s.id not in (select id from sauvegardes
+                         where organisation_id = o.id
+                         order by cree_le desc limit 12);
+  end loop;
+  return n;
+end $$;
+
+-- ------------------------------------------------------ 9. ouvrir l'espace
+--  Premier compte connecté = propriétaire. Ensuite, la porte est fermée :
+--  on n'entre plus que sur invitation. En mode SaaS (instance.ouverte),
+--  chaque nouveau compte obtient au contraire son propre espace.
+create or replace function creer_organisation(p_nom text)
+returns uuid language plpgsql security definer set search_path = public, pg_temp as $$
+declare org uuid; ouvert boolean; deja integer;
+begin
+  if auth.uid() is null then raise exception 'Connexion requise'; end if;
+
+  -- déjà membre quelque part : on renvoie son espace, sans rien créer
+  select organisation_id into org from membres where profil_id = auth.uid() limit 1;
+  if org is not null then return org; end if;
+
+  select ouverte into ouvert from instance where id;
+  select count(*) into deja from organisations;
+
+  if not coalesce(ouvert, false) and deja > 0 then
+    raise exception 'Accès refusé : demande une invitation.';
+  end if;
+
+  insert into profils (id, email, nom)
+  values (auth.uid(), auth.jwt() ->> 'email',
+          split_part(coalesce(auth.jwt() ->> 'email', ''), '@', 1))
+  on conflict (id) do nothing;
+
+  insert into organisations (nom, proprietaire)
+  values (coalesce(nullif(trim(p_nom), ''), 'Mon stock'), auth.uid())
+  returning id into org;
+
+  insert into membres (organisation_id, profil_id, role)
+  values (org, auth.uid(), 'admin');
+
+  return org;
+end $$;
+
+create or replace function rejoindre_par_invitation()
+returns uuid language plpgsql security definer set search_path = public, pg_temp as $$
+declare inv invitations; mail text;
+begin
+  mail := lower(coalesce(auth.jwt() ->> 'email', ''));
+  if mail = '' then return null; end if;
+
+  select * into inv from invitations
+   where lower(email) = mail and accepte_le is null and expire_le > now()
+   order by cree_le desc limit 1;
+
+  if inv is null then return null; end if;
+
+  insert into membres (organisation_id, profil_id, role)
+  values (inv.organisation_id, auth.uid(), inv.role)
+  on conflict (organisation_id, profil_id) do nothing;
+
+  update invitations set accepte_le = now() where id = inv.id;
+  return inv.organisation_id;
+end $$;
+
+-- ------------------------------------------------------- 10. les accès
+create or replace function retirer_membre(p_org uuid, p_profil uuid)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare mail text;
+begin
+  if not est_admin(p_org) then
+    raise exception 'Seul un administrateur peut gérer les accès.';
+  end if;
+  if p_profil = auth.uid() then
+    raise exception 'Tu ne peux pas retirer ton propre accès.';
+  end if;
+  if est_proprietaire(p_org, p_profil) then
+    raise exception 'Le propriétaire de l''espace ne peut pas être retiré.';
+  end if;
+
+  select lower(email) into mail from profils where id = p_profil;
+
+  delete from membres where organisation_id = p_org and profil_id = p_profil;
+  delete from invitations
+   where organisation_id = p_org and lower(email) = mail and accepte_le is null;
+end $$;
+
+create or replace function changer_role(p_org uuid, p_profil uuid, p_role text)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not est_admin(p_org) then
+    raise exception 'Seul un administrateur peut gérer les accès.';
+  end if;
+  if p_role not in ('admin', 'membre') then
+    raise exception 'Rôle inconnu.';
+  end if;
+  if est_proprietaire(p_org, p_profil) and p_role <> 'admin' then
+    raise exception 'Le propriétaire reste administrateur.';
+  end if;
+  if p_profil = auth.uid() and p_role <> 'admin' then
+    raise exception 'Tu ne peux pas retirer tes propres droits d''administrateur.';
+  end if;
+
+  update membres set role = p_role::role_membre
+   where organisation_id = p_org and profil_id = p_profil;
+end $$;
+
+-- ---------------------------------- 11. isolation entre organisations
+--  La seule barrière qui empêche une organisation de voir les données
+--  d'une autre. Sans elle, la clé publique du navigateur suffirait à
+--  tout lire : rien ici n'est facultatif.
+alter table instance      enable row level security;
+alter table organisations enable row level security;
+alter table profils       enable row level security;
+alter table membres       enable row level security;
+alter table invitations   enable row level security;
+alter table produits      enable row level security;
+alter table articles      enable row level security;
+alter table reglages      enable row level security;
+alter table journal       enable row level security;
+alter table sauvegardes   enable row level security;
+
+drop policy if exists instance_lecture on instance;
+create policy instance_lecture on instance for select using (auth.uid() is not null);
+
+drop policy if exists org_lecture on organisations;
+create policy org_lecture on organisations for select using (est_membre(id));
+drop policy if exists org_modif on organisations;
+create policy org_modif on organisations for update using (est_admin(id));
+
+drop policy if exists profils_lecture on profils;
+create policy profils_lecture on profils for select using (
+  id = auth.uid() or exists (
+    select 1 from membres a join membres b using (organisation_id)
+     where a.profil_id = auth.uid() and b.profil_id = profils.id));
+drop policy if exists profils_modif on profils;
+create policy profils_modif on profils for update using (id = auth.uid());
+drop policy if exists profils_insert on profils;
+create policy profils_insert on profils for insert with check (id = auth.uid());
+
+drop policy if exists membres_lecture on membres;
+create policy membres_lecture on membres for select using (est_membre(organisation_id));
+drop policy if exists membres_admin on membres;
+create policy membres_admin on membres for all using (est_admin(organisation_id))
+  with check (est_admin(organisation_id));
+
+drop policy if exists invit_admin on invitations;
+create policy invit_admin on invitations for all using (est_admin(organisation_id))
+  with check (est_admin(organisation_id));
+
+-- produits, articles, reglages : lecture et écriture pour les membres,
+-- suppression définitive réservée aux administrateurs.
+do $$ declare t text;
+begin
+  foreach t in array array['produits', 'reglages'] loop
+    execute format('drop policy if exists %1$s_lecture on %1$s', t);
+    execute format('create policy %1$s_lecture on %1$s for select using (est_membre(organisation_id))', t);
+    execute format('drop policy if exists %1$s_insert on %1$s', t);
+    execute format('create policy %1$s_insert on %1$s for insert with check (est_membre(organisation_id))', t);
+    execute format('drop policy if exists %1$s_update on %1$s', t);
+    execute format('create policy %1$s_update on %1$s for update using (est_membre(organisation_id)) with check (est_membre(organisation_id))', t);
+    execute format('drop policy if exists %1$s_delete on %1$s', t);
+    execute format('create policy %1$s_delete on %1$s for delete using (est_admin(organisation_id))', t);
+  end loop;
+end $$;
+
+-- articles : la sécurité au niveau des lignes filtre des LIGNES, jamais
+-- des COLONNES. Laisser un vendeur lire une ligne, c'est lui livrer
+-- « cout » dans la réponse HTTP, quoi qu'affiche l'interface. On lui
+-- ferme donc la table, et on lui sert une vue sans ces colonnes.
+drop policy if exists articles_lecture on articles;
+create policy articles_lecture on articles for select
+  using (voit_les_couts(organisation_id));
+drop policy if exists articles_insert on articles;
+create policy articles_insert on articles for insert
+  with check (voit_les_couts(organisation_id));
+drop policy if exists articles_update on articles;
+create policy articles_update on articles for update
+  using (voit_les_couts(organisation_id))
+  with check (voit_les_couts(organisation_id));
+drop policy if exists articles_delete on articles;
+create policy articles_delete on articles for delete
+  using (est_admin(organisation_id));
+
+-- La vue s'exécute avec les droits de son propriétaire et contourne donc
+-- la politique ci-dessus — c'est voulu, et c'est pourquoi elle porte sa
+-- propre isolation par organisation. Ne jamais retirer le « where ».
+drop view if exists articles_vendeur;
+create view articles_vendeur as
+  select a.id, a.organisation_id, a.produit_id,
+         a.couleur, a.taille, a.statut, a.motif,
+         a.prix, a.frais_vente,
+         a.acheteur, a.canal, a.notes,
+         a.date_achat, a.date_vente, a.date_remise,
+         a.reservation_id, a.date_reservation,
+         a.cree_le, a.modifie_le, a.supprime_le
+    from articles a
+   where est_membre(a.organisation_id);
+--  absentes volontairement : cout, frais_achat, fournisseur, cree_par.
+revoke all on articles_vendeur from anon;
+grant select on articles_vendeur to authenticated;
+
+drop policy if exists journal_lecture on journal;
+create policy journal_lecture on journal for select using (voit_les_couts(organisation_id));
+
+drop policy if exists sauvegardes_lecture on sauvegardes;
+create policy sauvegardes_lecture on sauvegardes for select using (voit_les_couts(organisation_id));
+-- aucune politique d'écriture sur sauvegardes : seule faire_sauvegarde écrit.
+
+-- -------------------------------------------- 11 bis. photos produit
+--  Les images vivent dans le stockage, pas dans une table : une photo
+--  rangée en base serait relue à chaque ouverture d'écran, par toute
+--  l'équipe. Le premier dossier du chemin est l'identifiant de
+--  l'organisation, et c'est lui qui sert de clé d'isolation en écriture.
+--
+--  ⚠️ Le seau est public EN LECTURE : qui possède l'adresse exacte d'une
+--  photo peut l'ouvrir sans être connecté. Les adresses ne sont devinables
+--  que de l'intérieur de l'application, mais ce n'est pas un secret. Pour
+--  un stock de marchandises c'est le compromis habituel ; si un client a
+--  besoin de davantage, passer le seau en privé et servir des adresses
+--  signées (plus de code côté application).
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('photos', 'photos', true, 3145728,
+        array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update
+  set public = true,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+-- membre de l'organisation nommée par le premier dossier du chemin
+create or replace function photo_de_mon_organisation(chemin text)
+returns boolean language plpgsql stable security definer
+set search_path = public, pg_temp as $$
+declare premier text;
+begin
+  premier := split_part(chemin, '/', 1);
+  if premier !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    then return false; end if;
+  return est_membre(premier::uuid);
+end $$;
+
+drop policy if exists photos_lecture on storage.objects;
+create policy photos_lecture on storage.objects
+  for select using (bucket_id = 'photos');
+
+drop policy if exists photos_ajout on storage.objects;
+create policy photos_ajout on storage.objects for insert to authenticated
+  with check (bucket_id = 'photos' and photo_de_mon_organisation(name));
+
+drop policy if exists photos_remplacement on storage.objects;
+create policy photos_remplacement on storage.objects for update to authenticated
+  using (bucket_id = 'photos' and photo_de_mon_organisation(name))
+  with check (bucket_id = 'photos' and photo_de_mon_organisation(name));
+
+drop policy if exists photos_retrait on storage.objects;
+create policy photos_retrait on storage.objects for delete to authenticated
+  using (bucket_id = 'photos' and photo_de_mon_organisation(name));
+
+-- ------------------------------------------------------- 12. temps réel
+do $$ begin alter publication supabase_realtime add table articles;
+exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table produits;
+exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table membres;
+exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table reglages;
+exception when duplicate_object then null; end $$;
+
+-- ------------------------- 13. sauvegarde hebdomadaire (si disponible)
+--  pg_cron n'existe pas sur tous les forfaits. S'il manque, le reste de
+--  l'installation est valide : la sauvegarde se déclenche alors à la main
+--  depuis Réglages → Sauvegardes.
+do $$
+begin
+  create extension if not exists pg_cron;
+  perform cron.unschedule('sauvegarde-hebdomadaire')
+    where exists (select 1 from cron.job where jobname = 'sauvegarde-hebdomadaire');
+  perform cron.schedule('sauvegarde-hebdomadaire', '0 3 * * 1',
+                        $job$select faire_sauvegarde(null, 'automatique')$job$);
+exception when others then
+  raise notice 'pg_cron indisponible : sauvegarde automatique non planifiée (%).', sqlerrm;
+end $$;
+
+-- ---------------------------------------------------------- 14. contrôle
+select 'installation terminée' as resultat,
+       (select count(*) from information_schema.tables
+         where table_schema = 'public'
+           and table_name in ('instance','organisations','profils','membres','invitations',
+                              'produits','articles','reglages','journal','sauvegardes')) as tables_attendues_10,
+       (select count(*) from pg_proc where pronamespace = 'public'::regnamespace
+         and proname in ('est_membre','est_admin','est_proprietaire','creer_organisation',
+                         'rejoindre_par_invitation','retirer_membre','changer_role',
+                         'faire_sauvegarde','journaliser','creer_profil')) as fonctions_attendues_10,
+       (select count(*) from pg_views where viewname = 'articles_vendeur') as vue_vendeur_1,
+       (select count(*) from pg_policies where schemaname = 'public') as politiques;
