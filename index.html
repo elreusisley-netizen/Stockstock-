@@ -1240,12 +1240,20 @@ function Connexion() {
         setMsg("");
         setEtat("verif");
         try {
-            const u = new URL(lien.trim());
-            const p = u.searchParams;
-            const hash = p.get("token_hash") || p.get("token");
-            const t = p.get("type") || "magiclink";
+            let brut = lien.trim();
+            // Gmail enveloppe : https://www.google.com/url?q=<le vrai lien>
+            const enveloppe = /[?&](?:q|url|continue)=(https?%3A|https?:)[^&\s]*/i.exec(brut);
+            if (enveloppe)
+                brut = decodeURIComponent(enveloppe[0].slice(enveloppe[0].indexOf("=") + 1));
+            const jeton = /[?&#](token_hash|token)=([^&\s#]+)/i.exec(brut);
+            const genre = /[?&#]type=([a-z_]+)/i.exec(brut);
+            const hash = jeton ? decodeURIComponent(jeton[2])
+                               : (/^[A-Za-z0-9_.\-]{16,}$/.test(brut) ? brut : null);
+            const t = genre ? genre[1] : "magiclink";
             if (!hash)
-                throw new Error("Ce lien ne contient pas de jeton.");
+                throw new Error("Je ne trouve pas de jeton là-dedans. Dans Gmail, appuie "
+                    + "longuement sur « Sign in » puis « Copier le lien » — et colle "
+                    + "le lien entier, pas l'adresse de la page une fois ouverte.");
             for (const type of [t, "email", "magiclink", "signup"]) {
                 const { error } = await sb.auth.verifyOtp({ token_hash: hash, type });
                 if (!error)
