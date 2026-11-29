@@ -11,9 +11,9 @@
    ne doivent pas être servies périmées par surprise — l'application
    garde sa propre photographie, explicitement, et sait le dire.
 
-   3b88ad5baa1d est remplacée à la construction : un nouveau fichier
+   4785a0f25d6f est remplacée à la construction : un nouveau fichier
    produit un nouveau cache, et l'ancien est effacé à l'activation. */
-const CACHE = "gostock-3b88ad5baa1d";
+const CACHE = "gostock-4785a0f25d6f";
 const COQUILLE = ["./", "./index.html"];
 
 //  Un par un, et non addAll : si une seule entrée manque, addAll

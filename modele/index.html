@@ -3758,6 +3758,9 @@ function GererAcces({ membre, org, close, termine, boutiques }) {
         }
         termine();
     };
+    if (vue === "mdp")
+        return React.createElement(PoserMotDePasse, { membre: membre, mail: mail,
+            close: () => setVue("menu"), termine: termine });
     if (vue === "boutique")
         return React.createElement(ChoixBoutique, { membre: membre, org: org,
             boutiques: boutiques || [], close: () => setVue("menu"), termine: termine });
@@ -3801,6 +3804,7 @@ function GererAcces({ membre, org, close, termine, boutiques }) {
             boutiques && boutiques.length > 0 && React.createElement(Action, { onClick: () => setVue("boutique"), icone: React.createElement(Package, { className: "h-4 w-4" }) }, "Boutique de rattachement"),
             React.createElement(Action, { onClick: basculerActif, icone: React.createElement(Cadenas, { className: "h-4 w-4" }) },
                 membre.actif === false ? "R\u00E9activer le compte" : "D\u00E9sactiver le compte"),
+            React.createElement(Action, { onClick: () => setVue("mdp"), icone: React.createElement(Cadenas, { className: "h-4 w-4" }) }, "D\u00E9finir un mot de passe"),
             React.createElement(Action, { onClick: () => setVue("retrait"), icone: React.createElement(Trash2, { className: "h-4 w-4" }), danger: true }, "Retirer l'acc\u00E8s"),
             React.createElement(Secondaire, { onClick: close, className: "w-full" }, "Annuler"))));
 }
@@ -4682,6 +4686,8 @@ function Equipe({ org, session, role, boutiques }) {
     const [msg, setMsg] = useState("");
     const [occupe, setOccupe] = useState(false);
 
+    const [acces, setAcces] = useState({});
+
     const charger = async () => {
         const [{ data: m }, { data: o }] = await Promise.all([
             sb.from("membres")
@@ -4691,6 +4697,12 @@ function Equipe({ org, session, role, boutiques }) {
         ]);
         setMembres(m || []);
         setProprietaire(o ? o.proprietaire : null);
+        //  Qui a déjà un mot de passe, donc qui peut entrer. La table des
+        //  comptes reste fermée : la base ne rend qu'un booléen par membre.
+        const { data: a } = await sb.rpc("acces_etablis", { p_org: org });
+        const carte = {};
+        (a || []).forEach((x) => { carte[x.profil_id] = x.a_un_mot_de_passe; });
+        setAcces(carte);
     };
     useEffect(() => { charger(); }, [org]);
 
@@ -4706,12 +4718,13 @@ function Equipe({ org, session, role, boutiques }) {
             setOccupe(false);
             return;
         }
-        // Le code de connexion part par le même canal que pour tout le monde.
-        const { error: e2 } = await sb.auth.signInWithOtp({
-            email: adresse, options: { emailRedirectTo: window.location.href.split("#")[0] },
-        });
-        setMsg(e2 ? e2.message
-            : `Invitation envoyée à ${adresse} comme ${libelleRole(roleInvite).toLowerCase()}. Valable 72 h, et seulement depuis cette adresse.`);
+        //  Aucun email n'est envoyé : l'invitation ouvre un droit d'entrée,
+        //  c'est tout. On le dit, et on dit quoi transmettre — sinon le
+        //  patron attend un email qui ne partira jamais.
+        setMsg(`${adresse} est invité comme ${libelleRole(roleInvite).toLowerCase()}. `
+            + `Aucun email n'est envoyé : donne-lui l'adresse de l'application, `
+            + `qu'il ouvre « Première connexion ? Créer mon accès » avec cette `
+            + `adresse-là. Valable 72 h.`);
         setEmail("");
         setOccupe(false);
         charger();
@@ -4737,7 +4750,13 @@ function Equipe({ org, session, role, boutiques }) {
                             libelleRole(m.role),
                             estProprio && " · propriétaire",
                             soi && !estProprio && " · toi",
-                            " · ", depuisQuand(p.derniere_connexion))),
+                            " · ", depuisQuand(p.derniere_connexion)),
+                        //  Sans mot de passe, la personne ne peut pas entrer,
+                        //  quoi qu'on ait fait par ailleurs. Autant le voir.
+                        role === "admin" && acces[m.profil_id] === false &&
+                            React.createElement("span", { className: "mt-0.5 block text-xs font-medium",
+                                style: { color: "var(--avert)" } },
+                                "ne peut pas encore se connecter")),
                     gerable && (React.createElement("button", { onClick: () => setGere(m),
                         className: "shrink-0 rounded-lg px-3 py-2.5 text-slate-400 active:bg-slate-100",
                         "aria-label": "Gérer l'accès de " + mail }, "•••"))));
@@ -4758,6 +4777,81 @@ function Equipe({ org, session, role, boutiques }) {
         gere && React.createElement(GererAcces, { membre: gere, org: org, boutiques: boutiques,
             close: () => setGere(null),
             termine: () => { setGere(null); charger(); } })));
+}
+
+/* ---------------------- poser un mot de passe à quelqu'un ---------------
+   Pour que le patron n'ait jamais à ouvrir l'éditeur SQL de Supabase.
+
+   La base fait le tri, pas cet écran : seul un administrateur de
+   l'entreprise peut appeler la fonction, uniquement sur un membre de
+   son équipe, et jamais sur le propriétaire. Ici on se contente de
+   demander, et de rapporter ce que la base répond.
+   ------------------------------------------------------------------------ */
+function motDePasseSimple() {
+    //  Prononçable, sans caractère ambigu : il va être dicté de vive voix.
+    const syl = ["ba", "ko", "mi", "tu", "sa", "lo", "ne", "ri", "fa", "du"];
+    let m = "";
+    for (let i = 0; i < 4; i++) m += syl[Math.floor(Math.random() * syl.length)];
+    return m + "-" + (Math.floor(Math.random() * 90) + 10);
+}
+
+function PoserMotDePasse({ membre, mail, close, termine }) {
+    const [mdp, setMdp] = useState(motDePasseSimple);
+    const [etat, setEtat] = useState("saisie");   // saisie | envoi | fait
+    const [msg, setMsg] = useState("");
+
+    const poser = async () => {
+        if (mdp.length < 8) return;
+        setEtat("envoi");
+        setMsg("");
+        const { error } = await sb.rpc("definir_mot_de_passe",
+            { p_profil: membre.profil_id, p_mdp: mdp });
+        if (error) {
+            setEtat("saisie");
+            setMsg(error.message || String(error));
+            return;
+        }
+        setEtat("fait");
+    };
+
+    if (etat === "fait")
+        return (React.createElement(Sheet, { titre: "Mot de passe défini", close: termine },
+            React.createElement("p", { className: "mb-3 text-sm leading-relaxed text-slate-600" },
+                React.createElement("b", { className: "text-slate-900" }, mail),
+                " peut maintenant se connecter avec ce mot de passe :"),
+            React.createElement("p", { className: "mb-3 rounded-xl px-3 py-3 text-center text-lg font-semibold",
+                style: { backgroundColor: "var(--surface-2)" } }, mdp),
+            React.createElement("p", { className: "mb-4 text-sm leading-relaxed text-slate-500" },
+                "Transmets-le de vive voix, et dis-lui d'ouvrir l'application puis "
+                + "« J'ai déjà un accès ». Elle pourra le changer elle-même dans "
+                + "Réglages → Mon mot de passe."),
+            React.createElement(Primaire, { onClick: termine, className: "w-full" }, "Terminé")));
+
+    return (React.createElement(Sheet, { titre: "Définir un mot de passe", close: close },
+        React.createElement("p", { className: "mb-4 text-sm leading-relaxed text-slate-500" },
+            "Pour ", React.createElement("b", { className: "text-slate-700" }, mail),
+            ". Utile si son compte n'a jamais eu de mot de passe, ou si elle l'a "
+            + "oublié : il n'y a pas de réinitialisation par email ici."),
+
+        React.createElement("label", { className: "mb-1.5 block text-xs font-medium text-slate-500" },
+            "Mot de passe"),
+        React.createElement("input", { value: mdp, onChange: (e) => setMdp(e.target.value),
+            type: "text", autoCapitalize: "none", autoCorrect: "off", spellCheck: false,
+            className: inputCls + " mb-2" }),
+        React.createElement("button", { onClick: () => setMdp(motDePasseSimple()),
+            className: "mb-3 text-sm font-medium", style: { color: accentUI() } },
+            "En proposer un autre"),
+
+        mdp.length < 8 && React.createElement("p", { className: "mb-2 text-xs",
+            style: { color: "var(--alerte)" } }, "Huit caractères au minimum."),
+
+        React.createElement(Primaire, { onClick: poser,
+            disabled: mdp.length < 8 || etat === "envoi", className: "w-full" },
+            etat === "envoi" ? "Un instant…" : "Définir ce mot de passe"),
+
+        msg && React.createElement("p", { className: "mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm leading-relaxed text-red-800" }, msg),
+
+        React.createElement(Secondaire, { onClick: close, className: "mt-2 w-full" }, "Annuler")));
 }
 /* ============================== BOUTIQUES ================================
    Une entreprise qui n'a qu'une boutique ne doit rien voir changer : tant
