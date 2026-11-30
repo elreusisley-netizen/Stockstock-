@@ -55,7 +55,7 @@ const essai = (l, ok, d) => { if (!ok) echecs++;
   essai("« Valeur du stock » a disparu", !t.includes("Valeur du stock"),
         "c'était le libellé ambigu");
   essai("le prix d'achat a sa carte", t.includes("Valeur d'achat"));
-  essai("le prix de vente a la sienne", t.includes("Valeur de vente"));
+  essai("le prix de vente a la sienne", t.includes("Valeur de revente"));
 
   // 4 riz × 20 000 + 2 huiles × 12 000 = 104 000
   essai("le coût d'achat compte le stock ET le réservé", t.includes("104 000 FC"),
@@ -71,7 +71,7 @@ const essai = (l, ok, d) => { if (!ok) echecs++;
         "sinon le total paraît faux sans qu'on sache pourquoi");
 
   // l'explication au clic
-  await p.getByText("Valeur de vente").click();
+  await p.getByText("Valeur de revente").click();
   await p.waitForTimeout(600);
   const t2 = norm(await p.evaluate(() => document.body.innerText));
   await p.screenshot({ path: path.join(SORTIE, "2-formule.png") });

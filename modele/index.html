@@ -4219,9 +4219,10 @@ function heroBoutique({ k, data, periode, setPeriode, setFormule }) {
         { l: "Valeur d'achat", v: eur(k.valeur), icone: Package,
             sous: k.enRayon + " article" + (k.enRayon > 1 ? "s" : "") + " en rayon",
             f: "Ce que les articles en stock et réservés ont coûté. Aujourd'hui, pas sur la période." },
-        { l: "Valeur de vente", v: eur(k.valeurVente), icone: Euro,
-            sous: k.sansTarif > 0
-                ? k.sansTarif + " sans prix de vente" : "si tout se vend",
+        { l: "Valeur de revente", v: eur(k.valeurVente), icone: Euro,
+            //  Pas de sous-titre quand tout va bien : le libellé suffit.
+            //  La mention ne reste que lorsqu'elle explique un manque.
+            sous: k.sansTarif > 0 ? k.sansTarif + " sans prix de vente" : null,
             f: "Ce que les mêmes articles rapporteraient au prix du catalogue. "
                 + (k.sansTarif > 0
                     ? "Les " + k.sansTarif + " articles dont le produit n'a pas de prix de vente ne sont pas comptés."
