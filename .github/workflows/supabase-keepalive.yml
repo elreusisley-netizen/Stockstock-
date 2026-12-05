@@ -37,7 +37,7 @@ jobs:
         run: |
           url="$SUPABASE_URL/rest/v1/$TABLE?select=*&limit=1"
           for i in 1 2 3; do
-            code=$(curl -sS -o reponse.txt -w '%{http_code}' -m 30 -H "apikey: $SUPABASE_KEY" "$url" || echo 000)
+            code=$(curl -sS -o reponse.txt -w '%{http_code}' -m 30 -H "apikey: $SUPABASE_KEY" "$url" || true)
             if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
               echo "Base Supabase lue (HTTP $code) : le projet reste actif."; exit 0
             fi
