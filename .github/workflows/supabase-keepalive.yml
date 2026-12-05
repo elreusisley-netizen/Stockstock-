@@ -1,0 +1,59 @@
+name: Supabase – garder le projet actif
+
+# Supabase met en pause les projets gratuits après environ 7 jours sans
+# activité sur la base de données. Cette tâche lit la base tous les 3 jours
+# pour l'en empêcher.
+# Si elle échoue (croix rouge), le projet est probablement déjà EN PAUSE :
+# ouvrir https://supabase.com/dashboard/project/vzuawuhbsmvxbxmmvpyq et cliquer sur « Restore project ».
+
+on:
+  schedule:
+    - cron: "17 6 */3 * *"   # tous les 3 jours vers 7 h (heure de Paris)
+  workflow_dispatch:          # lancement à la main : onglet Actions > Run workflow
+  push:
+    branches: [main]
+    paths: [".github/workflows/supabase-keepalive.yml"]
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # Valeurs PUBLIQUES, déjà présentes dans le site (jamais de clé secrète ici).
+      SUPABASE_URL: https://vzuawuhbsmvxbxmmvpyq.supabase.co
+      SUPABASE_KEY: sb_publishable_fSomy5IR79XV0uEn49GEvA_G61o0Jit
+      TABLE: reglages
+      DASHBOARD: https://supabase.com/dashboard/project/vzuawuhbsmvxbxmmvpyq
+    steps:
+      - name: Lire la base Supabase
+        run: |
+          url="$SUPABASE_URL/rest/v1/$TABLE?select=*&limit=1"
+          for i in 1 2 3; do
+            code=$(curl -sS -o reponse.txt -w '%{http_code}' -m 30 -H "apikey: $SUPABASE_KEY" "$url" || echo 000)
+            if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
+              echo "Base Supabase lue (HTTP $code) : le projet reste actif."; exit 0
+            fi
+            if grep -q '42501' reponse.txt 2>/dev/null; then
+              echo "Base Supabase interrogée (lecture refusée par les règles, c'est normal) : le projet reste actif."; exit 0
+            fi
+            echo "Tentative $i : HTTP $code"; head -c 300 reponse.txt 2>/dev/null; echo
+            sleep 20
+          done
+          echo "::error::Le projet Supabase ne répond pas (HTTP $code). Il est probablement EN PAUSE : ouvre $DASHBOARD et clique sur « Restore project »."
+          exit 1
+
+      # GitHub coupe les tâches planifiées d'un dépôt sans modification depuis
+      # 60 jours : on la réactive à chaque passage pour qu'elle continue.
+      - name: Garder cette tâche active
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/supabase-keepalive.yml/enable" >/dev/null || true
